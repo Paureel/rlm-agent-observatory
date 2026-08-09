@@ -1,0 +1,3 @@
+Run a read-only architecture validation of this Prime Agent checkout for the observability dashboard.
+
+Use recursive subagents aggressively: fan out to independently inspect daemon protocol and reconnect semantics, model/provider streaming, tool execution and tests, session/goal state, and recursive agent relationships. Ask capable children to delegate narrower checks so the run develops multiple directions and several ancestry levels. Do not edit files. Use only read-only inspection and safe test commands. Keep stable evidence: source paths, public type names, and the exact checks each branch performed. Reconcile the branches into one short report covering what a live dashboard can truthfully observe, what must be derived, and what must remain unknown.
