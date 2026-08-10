@@ -50,6 +50,8 @@ test("keeps live telemetry, causal replay, and provenance explicit", async () =>
   ]);
 
   assert.match(dashboard, /SIMULATED FEED/);
+  assert.match(dashboard, /Built-in demonstration data; no Prime daemon telemetry is connected/);
+  assert.doesNotMatch(dashboard, /OPEN WORKSPACE/);
   assert.match(dashboard, /DAEMON LIVE/);
   assert.match(dashboard, /timelineEventId/);
   assert.match(dashboard, /activity:\$\{sourceActivity\.id\}/);

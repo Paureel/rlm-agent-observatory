@@ -690,7 +690,10 @@ export function Dashboard() {
           <span className={styles.liveDot} />
           <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "run_01K2F8B91"}</b>
           <span>{hasDaemonProjection ? daemonRoot?.label ?? "Prime Agent run" : "protocol-observability"}</span>
-          <em className={`${styles.sourceBadge} ${hasDaemonProjection || isSavedReplay ? styles.sourceBadgeDaemon : telemetryUrl ? styles.sourceBadgeFallback : ""}`}>{sourceBadge}</em>
+          <em
+            className={`${styles.sourceBadge} ${hasDaemonProjection || isSavedReplay ? styles.sourceBadgeDaemon : telemetryUrl ? styles.sourceBadgeFallback : ""}`}
+            title={sourceBadge === "SIMULATED FEED" ? "Built-in demonstration data; no Prime daemon telemetry is connected." : undefined}
+          >{sourceBadge}</em>
           <kbd>⌄</kbd>
         </div>
         <div className={styles.topMetrics}>
@@ -1126,9 +1129,6 @@ export function Dashboard() {
           </section>
         </div>
 
-        <div className={styles.inspectorFooter}>
-          <button>OPEN WORKSPACE <span>↗</span></button>
-        </div>
           </>
         )}
       </aside>
