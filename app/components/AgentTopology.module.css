@@ -350,12 +350,12 @@
 
 .nodeName {
   fill: #e4eaec;
-  font: 500 10px/1 var(--font-sans, sans-serif);
+  font: 500 11px/1 var(--font-sans, sans-serif);
 }
 
 .nodeMeta {
   fill: var(--agent-status);
-  font: 500 7.5px/1 var(--font-mono, monospace);
+  font: 500 9px/1 var(--font-mono, monospace);
   letter-spacing: 0.035em;
   text-transform: uppercase;
 }
@@ -381,7 +381,7 @@
   justify-content: space-between;
   margin-bottom: 2px;
   color: var(--topology-muted);
-  font: 500 8px/1 var(--font-mono, monospace);
+  font: 500 10px/1 var(--font-mono, monospace);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -399,19 +399,19 @@
 
 .agentPopover strong {
   color: #eef3f4;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 
 .agentPopover small {
   color: var(--topology-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .agentPopover p {
   margin: 4px 0 1px;
   color: #c4cccf;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.45;
 }
 
@@ -422,7 +422,7 @@
   padding-top: 7px;
   border-top: 1px solid var(--topology-line);
   color: #6f7a80;
-  font: 500 8px/1 var(--font-mono, monospace);
+  font: 500 10px/1 var(--font-mono, monospace);
 }
 
 .emptyState {
@@ -501,11 +501,11 @@
   }
 
   .nodeName {
-    font-size: 9px;
+    font-size: 10px;
   }
 
   .nodeMeta {
-    font-size: 7px;
+    font-size: 8px;
   }
 }
 

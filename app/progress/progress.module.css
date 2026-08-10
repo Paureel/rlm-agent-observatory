@@ -26,8 +26,6 @@
   letter-spacing: .08em;
 }
 
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand img { width: 22px; height: 22px; filter: invert(1); }
 .live { color: var(--lime); }
 .live i,
 .state i { display: inline-block; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }

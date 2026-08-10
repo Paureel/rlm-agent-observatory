@@ -1,17 +1,6 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();
@@ -22,26 +11,24 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     metadataBase: baseUrl,
     title: {
-      default: "Prime Agent Command Center",
-      template: "%s · Prime Agent",
+      default: "RLM Agent Observatory",
+      template: "%s · RLM Agent Observatory",
     },
     description:
-      "A live observability command center for large, deeply nested Prime Agent runs.",
+      "An independent live observability interface compatible with large, deeply nested Prime Agent runs.",
     icons: {
-      icon: "/brand/prime-butterfly.svg",
-      shortcut: "/brand/prime-butterfly.svg",
+      icon: "/brand/rlm-agent-observatory.svg",
+      shortcut: "/brand/rlm-agent-observatory.svg",
     },
     openGraph: {
-      title: "Prime / Observe",
-      description: "Agent runs, made legible.",
+      title: "RLM Agent Observatory",
+      description: "Independent Prime Agent-compatible observability. Agent runs, made legible.",
       type: "website",
-      images: [{ url: new URL("/og.png", baseUrl).toString(), width: 1728, height: 922, alt: "Prime Agent live observability command center" }],
     },
     twitter: {
-      card: "summary_large_image",
-      title: "Prime / Observe",
-      description: "Agent runs, made legible.",
-      images: [new URL("/og.png", baseUrl).toString()],
+      card: "summary",
+      title: "RLM Agent Observatory",
+      description: "Independent Prime Agent-compatible observability. Agent runs, made legible.",
     },
   };
 }
@@ -53,11 +40,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

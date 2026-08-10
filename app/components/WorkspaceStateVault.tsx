@@ -1,12 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 
-import type { LoadedWorkspaceState, WorkspaceStatePayload, WorkspaceStateRecord } from "../lib/workspace-state";
+import {
+  MAX_WORKSPACE_STATE_BYTES,
+  parseWorkspaceProjectFile,
+  serializeWorkspaceProjectFile,
+  type LoadedWorkspaceState,
+  type WorkspaceStatePayload,
+  type WorkspaceStateRecord,
+} from "../lib/workspace-state";
+import {
+  deleteWorkspaceState,
+  listWorkspaceStates,
+  loadWorkspaceState,
+  saveWorkspaceState,
+} from "../lib/workspace-state-store";
 import styles from "./WorkspaceStateVault.module.css";
 
 interface WorkspaceStateVaultProps {
-  kind: WorkspaceStatePayload["kind"];
   createState: () => WorkspaceStatePayload;
   onLoad: (state: LoadedWorkspaceState) => void;
   triggerClassName?: string;
@@ -28,20 +41,23 @@ function bytesLabel(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassName, canSave = true, saveDisabledReason }: WorkspaceStateVaultProps) {
+export function WorkspaceStateVault({ createState, onLoad, triggerClassName, canSave = true, saveDisabledReason }: WorkspaceStateVaultProps) {
   const [open, setOpen] = useState(false);
   const [states, setStates] = useState<WorkspaceStateRecord[]>([]);
   const [name, setName] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const importRef = useRef<HTMLInputElement | null>(null);
 
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const response = await fetch("/api/states", { cache: "no-store" });
-      const result = await response.json() as { states?: WorkspaceStateRecord[]; error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Could not load saved states.");
-      setStates(result.states ?? []);
+      setStates(await listWorkspaceStates());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load saved states.");
     }
@@ -49,11 +65,34 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
 
   useEffect(() => {
     if (!open) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fallbackTrigger = triggerRef.current;
+    window.setTimeout(() => nameRef.current?.focus(), 0);
+    const handleDialogKeys = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        .filter((element) => !element.hidden);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
+    window.addEventListener("keydown", handleDialogKeys);
+    return () => {
+      window.removeEventListener("keydown", handleDialogKeys);
+      (previousFocus ?? fallbackTrigger)?.focus();
+    };
   }, [open]);
 
   const save = async () => {
@@ -68,15 +107,11 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
     }
     setBusyId("save");
     setError(null);
+    setStatus(null);
     try {
-      const response = await fetch("/api/states", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmedName, payload: createState() }),
-      });
-      const result = await response.json() as WorkspaceStateRecord & { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Could not save this state.");
+      await saveWorkspaceState(trimmedName, createState());
       setName("");
+      setStatus(`Saved ${trimmedName}.`);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save this state.");
@@ -88,11 +123,9 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
   const load = useCallback(async (id: string) => {
     setBusyId(id);
     setError(null);
+    setStatus(null);
     try {
-      const response = await fetch(`/api/states?id=${encodeURIComponent(id)}`, { cache: "no-store" });
-      const result = await response.json() as LoadedWorkspaceState & { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Could not load this state.");
-      if (result.kind !== kind) throw new Error(`Open the ${result.kind === "run" ? "Live Runs" : "Knowledge"} page to resume this state.`);
+      const result = await loadWorkspaceState(id);
       onLoad(result);
       setOpen(false);
     } catch (reason) {
@@ -100,7 +133,7 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
     } finally {
       setBusyId(null);
     }
-  }, [kind, onLoad]);
+  }, [onLoad]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -113,13 +146,19 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
   }, [load]);
 
   const remove = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      setStatus("Press confirm delete to permanently remove this local project.");
+      return;
+    }
     setBusyId(id);
     setError(null);
+    setStatus(null);
     try {
-      const response = await fetch(`/api/states?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Could not delete this state.");
+      await deleteWorkspaceState(id);
       setStates((current) => current.filter((state) => state.id !== id));
+      setConfirmDeleteId(null);
+      setStatus("Local project deleted.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not delete this state.");
     } finally {
@@ -127,12 +166,54 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
     }
   };
 
+  const exportState = async (state: WorkspaceStateRecord) => {
+    setBusyId(`export:${state.id}`);
+    setError(null);
+    setStatus(null);
+    try {
+      const loaded = await loadWorkspaceState(state.id);
+      const serialized = serializeWorkspaceProjectFile(state.name, loaded.payload);
+      const blob = new Blob([serialized], { type: "application/json" });
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = `${state.name.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "rlm-observatory-project"}.rlmobservatory.json`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 0);
+      setStatus(`Exported ${state.name}.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not export this project.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const importState = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusyId("import");
+    setError(null);
+    setStatus(null);
+    try {
+      if (file.size > MAX_WORKSPACE_STATE_BYTES) throw new Error("Project is larger than the 32 MB file limit.");
+      const imported = parseWorkspaceProjectFile(await file.text());
+      await saveWorkspaceState(imported.name, imported.payload);
+      await refresh();
+      setStatus(`Imported ${imported.name}.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not import this project.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <>
-      <button className={triggerClassName} onClick={() => { setOpen(true); void refresh(); }} aria-haspopup="dialog">SAVE / LOAD</button>
-      {open && (
+      <button ref={triggerRef} className={triggerClassName} onClick={() => { setOpen(true); setStatus(null); setConfirmDeleteId(null); void refresh(); }} aria-haspopup="dialog" aria-controls="state-vault">SAVE / LOAD</button>
+      {open && typeof document !== "undefined" ? createPortal(
         <div className={styles.backdrop} role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
-          <section className={styles.vault} role="dialog" aria-modal="true" aria-labelledby="state-vault-title">
+          <section ref={dialogRef} id="state-vault" className={styles.vault} role="dialog" aria-modal="true" aria-labelledby="state-vault-title" aria-busy={busyId !== null}>
             <header>
               <div><span>STATE VAULT</span><i>● DURABLE</i></div>
               <h2 id="state-vault-title">Save the exact workspace state</h2>
@@ -141,34 +222,41 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
             </header>
 
             <div className={styles.saveRow}>
-              <label><span>STATE NAME</span><input value={name} maxLength={80} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void save()} placeholder={`${kind === "run" ? "Run checkpoint" : "Knowledge checkpoint"} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} /></label>
+              <label><span>PROJECT NAME</span><input ref={nameRef} value={name} maxLength={80} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void save()} placeholder={`Project checkpoint · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} /></label>
               <button onClick={() => void save()} disabled={busyId !== null || !canSave} title={!canSave ? saveDisabledReason : undefined}>{busyId === "save" ? "SAVING…" : "SAVE CURRENT"}</button>
             </div>
 
             {error && <p className={styles.error} role="alert">{error}</p>}
+            {status && <p className={styles.status} role="status">{status}</p>}
 
-            <div className={styles.listHeader}><span>SAVED STATES</span><em>{states.length} records</em></div>
+            <div className={styles.listHeader}>
+              <span>SAVED PROJECTS <em>{states.length} local records</em></span>
+              <button onClick={() => importRef.current?.click()} disabled={busyId !== null}>{busyId === "import" ? "IMPORTING…" : "IMPORT PROJECT"}</button>
+              <input ref={importRef} type="file" accept=".json,.rlmobservatory.json,application/json" onChange={(event) => void importState(event)} hidden />
+            </div>
             <div className={styles.stateList}>
               {states.length === 0 && !error && <div className={styles.empty}><b>NO SAVED STATES YET</b><span>Your first checkpoint will appear here.</span></div>}
               {states.map((state) => (
-                <article key={state.id} className={state.kind === kind ? styles.compatible : undefined}>
-                  <div className={styles.stateGlyph}>{state.kind === "run" ? "RUN" : "KN"}</div>
+                <article key={state.id} className={styles.compatible}>
+                  <div className={styles.stateGlyph}>PRJ</div>
                   <div className={styles.stateCopy}>
-                    <div><b>{state.name}</b><span>{state.kind.toUpperCase()}</span></div>
+                    <div><b>{state.name}</b><span>PROJECT</span></div>
                     <p>{state.summary}</p>
                     <small>{formatter.format(new Date(state.createdAt))} · {state.source} · {bytesLabel(state.byteSize)}</small>
                   </div>
                   <div className={styles.stateActions}>
-                    <button onClick={() => state.kind === kind ? void load(state.id) : window.location.assign(`${state.kind === "run" ? "/" : "/knowledge"}?state=${encodeURIComponent(state.id)}`)} disabled={busyId !== null}>{busyId === state.id ? "LOADING…" : state.kind === kind ? "LOAD & RESUME" : state.kind === "run" ? "OPEN LIVE RUNS" : "OPEN KNOWLEDGE"}</button>
-                    <button onClick={() => void remove(state.id)} disabled={busyId !== null} aria-label={`Delete ${state.name}`}>DELETE</button>
+                    <button onClick={() => void load(state.id)} disabled={busyId !== null}>{busyId === state.id ? "LOADING…" : "LOAD PROJECT"}</button>
+                    <button onClick={() => void exportState(state)} disabled={busyId !== null}>{busyId === `export:${state.id}` ? "EXPORTING…" : "EXPORT"}</button>
+                    <button className={confirmDeleteId === state.id ? styles.confirmDelete : undefined} onClick={() => void remove(state.id)} disabled={busyId !== null} aria-label={`${confirmDeleteId === state.id ? "Confirm delete" : "Delete"} ${state.name}`}>{confirmDeleteId === state.id ? "CONFIRM DELETE" : "DELETE"}</button>
                   </div>
                 </article>
               ))}
             </div>
-            <footer><i /> SAVED STATES ARE IMMUTABLE, REDACTED CHECKPOINTS <span>SCHEMA V1</span></footer>
+            <footer><i /> LOCAL BROWSER STORAGE · RUN + KNOWLEDGE · EXPORTS MAY CONTAIN SENSITIVE DATA <span>SCHEMA V2</span></footer>
           </section>
-        </div>
-      )}
+        </div>,
+        document.body,
+      ) : null}
     </>
   );
 }

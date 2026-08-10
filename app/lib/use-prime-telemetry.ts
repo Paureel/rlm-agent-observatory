@@ -54,6 +54,8 @@ export interface UsePrimeTelemetryOptions {
   maxValidationErrors?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /** Maximum visual publish cadence. Incoming envelopes are still reduced losslessly. */
+  renderIntervalMs?: number;
   /** Useful for SSR URL resolution and deterministic tests. */
   baseUrl?: string;
   /** Test seam; production callers normally use the browser EventSource. */
@@ -91,11 +93,13 @@ export const DEFAULT_PRIME_TELEMETRY_MAX_ERRORS = 8;
 export const DEFAULT_PRIME_TELEMETRY_MAX_VALIDATION_ERRORS = 3;
 export const DEFAULT_PRIME_TELEMETRY_RECONNECT_BASE_MS = 500;
 export const DEFAULT_PRIME_TELEMETRY_RECONNECT_MAX_MS = 10_000;
+export const DEFAULT_PRIME_TELEMETRY_RENDER_INTERVAL_MS = 160;
 
 const HARD_MAX_RECONNECTS = 20;
 const HARD_MAX_ERRORS = 50;
 const HARD_MAX_VALIDATION_ERRORS = 10;
 const HARD_MAX_RECONNECT_DELAY_MS = 60_000;
+const HARD_MAX_RENDER_INTERVAL_MS = 2_000;
 
 function boundedInteger(
   value: number | undefined,
@@ -244,6 +248,7 @@ export function usePrimeTelemetry(
   const [connection, setConnection] = useState<ConnectionState>(
     initial.connection,
   );
+  const activeEndpointRef = useRef<string | null>(null);
   const [restartToken, requestReconnect] = useReducer(
     (value: number) => value + 1,
     0,
@@ -287,24 +292,47 @@ export function usePrimeTelemetry(
     reconnectBaseMs,
     HARD_MAX_RECONNECT_DELAY_MS,
   );
+  const renderIntervalMs = boundedInteger(
+    options.renderIntervalMs,
+    DEFAULT_PRIME_TELEMETRY_RENDER_INTERVAL_MS,
+    0,
+    HARD_MAX_RENDER_INTERVAL_MS,
+  );
 
   useEffect(() => {
     let disposed = false;
     let source: PrimeTelemetryEventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let publishTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingTelemetry: PrimeTelemetryState | null = null;
     let reconnects = 0;
     let consecutiveValidationErrors = 0;
     let retryPending = false;
 
-    const publishTelemetry = (next: PrimeTelemetryState) => {
+    const flushTelemetry = () => {
+      publishTimer = undefined;
+      const next = pendingTelemetry;
+      pendingTelemetry = null;
+      if (!disposed && next) setTelemetry(next);
+    };
+
+    const publishTelemetry = (next: PrimeTelemetryState, immediate = false) => {
       if (disposed) return;
+      // Reduce every envelope against the newest state immediately, but coalesce
+      // visual commits so bursts do not turn into layout/repaint storms.
       telemetryRef.current = next;
-      setTelemetry(next);
+      pendingTelemetry = next;
+      if (immediate || renderIntervalMs === 0) {
+        if (publishTimer !== undefined) clearTimeout(publishTimer);
+        flushTelemetry();
+      } else if (publishTimer === undefined) {
+        publishTimer = setTimeout(flushTelemetry, renderIntervalMs);
+      }
     };
 
     const setStatus = (status: PrimeTelemetryConnectionStatus) => {
       if (disposed) return;
-      setConnection((current) => ({ ...current, status }));
+      setConnection((current) => current.status === status ? current : { ...current, status });
     };
 
     const reportError = (
@@ -403,7 +431,10 @@ export function usePrimeTelemetry(
         consecutiveValidationErrors = 0;
         const previous = telemetryRef.current;
         const next = reducePrimeTelemetry(previous, decoded.value);
-        publishTelemetry(next);
+        publishTelemetry(
+          next,
+          decoded.value.payload.type === "snapshot.replace" || next.sync !== "ready",
+        );
 
         if (next.sync === "resync_required") {
           reportError(
@@ -464,13 +495,15 @@ export function usePrimeTelemetry(
       nextTelemetry: PrimeTelemetryState,
       status: PrimeTelemetryConnectionStatus,
     ) => {
-      publishTelemetry(nextTelemetry);
+      publishTelemetry(nextTelemetry, true);
       setConnection({ status, errors: [], reconnectCount: 0 });
     };
 
     if (!enabled) {
+      activeEndpointRef.current = null;
       resetConnection(createPrimeTelemetryState(), "offline");
     } else if (!url) {
+      activeEndpointRef.current = null;
       const simulation = createSimulatedPrimeTelemetryState(
         simulatedEnvelopes ?? [],
       );
@@ -485,16 +518,28 @@ export function usePrimeTelemetry(
         reportError("validation", message);
       }
     } else if (!resolved?.ok) {
+      activeEndpointRef.current = null;
       resetConnection(createPrimeTelemetryState(), "offline");
       reportError("configuration", resolved?.error ?? "Telemetry SSE URL is invalid.");
     } else {
-      resetConnection(createPrimeTelemetryState(), "connecting");
+      const sameEndpoint = activeEndpointRef.current === resolved.url;
+      activeEndpointRef.current = resolved.url;
+      // A manual reconnect to the same endpoint must not blank the last exact
+      // snapshot. Keep it visible until the replacement attach arrives.
+      resetConnection(
+        sameEndpoint && telemetryRef.current.snapshot
+          ? telemetryRef.current
+          : createPrimeTelemetryState(),
+        "connecting",
+      );
       connect(false);
     }
 
     return () => {
       disposed = true;
       if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      if (publishTimer !== undefined) clearTimeout(publishTimer);
+      pendingTelemetry = null;
       closeSource();
     };
   }, [
@@ -506,6 +551,7 @@ export function usePrimeTelemetry(
     maxValidationErrors,
     reconnectBaseMs,
     reconnectMaxMs,
+    renderIntervalMs,
     restartToken,
     simulatedEnvelopes,
     url,

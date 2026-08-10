@@ -7,13 +7,19 @@ import { defaultDaemonSocketPath } from "../upstream/prime-agent/packages/coding
 import type { DaemonEventCursor, DaemonOutbound } from "../upstream/prime-agent/packages/coding-agent/src/modes/daemon/daemon-protocol.js";
 import type { SessionSummary } from "../upstream/prime-agent/packages/coding-agent/src/modes/daemon/daemon-session-list.js";
 import { DaemonAgentConnection } from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/daemon-agent-connection.js";
-import type { AgentConnectionEvent, AgentConnectionSnapshot } from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/types.js";
+import type {
+  AgentConnectionEvent,
+  AgentConnectionRlmChildAgentSnapshot,
+  AgentConnectionSnapshot,
+} from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/types.js";
 import type { DashboardEnvelope, DashboardPayload, DashboardSnapshot } from "../app/lib/prime-telemetry.js";
+import { mergeDashboardSnapshotHistory } from "../app/lib/prime-telemetry.js";
 import {
   applyDashboardPayload,
   isRecord,
   makeEnvelope,
   mergeCursorWithoutRegression,
+  normalizeAgentMessages,
   normalizeConnectionEvent,
   normalizeRlmChildUpdate,
   normalizeSnapshot,
@@ -113,6 +119,12 @@ class RootAttachment {
   suppressed = false;
   private queue: Promise<void> = Promise.resolve();
   private unsubscribe?: () => void;
+  private readonly childObserverPending = new Set<string>();
+  private readonly childObservers = new Map<string, {
+    connection: DaemonAgentConnection;
+    agentId: string;
+    unsubscribe: () => void;
+  }>();
 
   private constructor(
     readonly summary: SessionSummary,
@@ -140,6 +152,9 @@ class RootAttachment {
     attachment.installSnapshot(snapshot, "attach", stats, contextTree);
     attachment.primeCursor = snapshot.lastEventCursor;
     attachment.unsubscribe = connection.subscribe((event) => attachment.handleConnectionEvent(event));
+    for (const child of snapshot.children ?? []) {
+      void attachment.ensureChildObserver(child);
+    }
     return attachment;
   }
 
@@ -150,7 +165,9 @@ class RootAttachment {
     contextTree?: Awaited<ReturnType<DaemonAgentConnection["getContextTree"]>>,
   ): void {
     const normalized = normalizeSnapshot(this.summary, snapshot, new Date().toISOString(), stats, contextTree);
-    this.projection = normalized.snapshot;
+    this.projection = this.projection
+      ? mergeDashboardSnapshotHistory(this.projection, normalized.snapshot)
+      : normalized.snapshot;
     this.primeCursor = mergeCursorWithoutRegression(this.primeCursor, snapshot.lastEventCursor);
     if (reason === "resync") this.emitPayload({ type: "snapshot.replace", snapshot: this.projection, reason });
   }
@@ -168,6 +185,10 @@ class RootAttachment {
         await this.refreshSnapshot("resync");
         return;
       }
+      if (event.type === "session_event" && event.event.type === "refine_complete") {
+        await this.refreshSnapshot("resync");
+        return;
+      }
       if (event.type === "session_event" && event.event.type === "rlm_child_update") {
         const payloads = normalizeRlmChildUpdate(
           this.publicRootId,
@@ -177,11 +198,52 @@ class RootAttachment {
           new Date().toISOString(),
         );
         for (const payload of payloads) this.emitPayload(payload);
+        await this.ensureChildObserver(event.event.child);
         return;
       }
       const payloads = normalizeConnectionEvent(this.publicRootId, this.rootAgentId, event, new Date().toISOString());
       for (const payload of payloads) this.emitPayload(payload);
     });
+  }
+
+  private async ensureChildObserver(child: AgentConnectionRlmChildAgentSnapshot): Promise<void> {
+    if (!child?.activeSessionId || this.childObservers.has(child.activeSessionId) || this.childObserverPending.has(child.activeSessionId)) return;
+    const agentId = opaqueId("agent", `${this.publicRootId}\0${child.id}`);
+    this.childObserverPending.add(child.activeSessionId);
+    try {
+      const connection = await DaemonAgentConnection.attach(this.bridge.client, child.activeSessionId, {
+        closeClientOnDispose: false,
+        sendClientEnv: false,
+        supportsExtensionUi: false,
+        ownedSession: false,
+      });
+      const installMessages = async () => {
+        const snapshot = await connection.getInitialSnapshot();
+        const messages = normalizeAgentMessages(
+          this.publicRootId,
+          agentId,
+          snapshot.streamingMessage ? [...snapshot.messages, snapshot.streamingMessage] : snapshot.messages,
+          new Date().toISOString(),
+        );
+        for (const message of messages) this.emitPayload({ type: "message.upsert", message });
+      };
+      await installMessages();
+      const unsubscribe = connection.subscribe((event) => {
+        this.enqueue(async () => {
+          if (event.type === "session_resynced" || event.type === "session_replaced") {
+            await installMessages();
+            return;
+          }
+          const payloads = normalizeConnectionEvent(this.publicRootId, agentId, event, new Date().toISOString());
+          for (const payload of payloads) this.emitPayload(payload);
+        });
+      });
+      this.childObservers.set(child.activeSessionId, { connection, agentId, unsubscribe });
+    } catch (error: unknown) {
+      this.bridge.recordError(`child ${agentId}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.childObserverPending.delete(child.activeSessionId);
+    }
   }
 
   emitPayload(payload: DashboardPayload): void {
@@ -204,6 +266,15 @@ class RootAttachment {
       { type: "snapshot.replace", snapshot: this.projection, reason: "attach" },
       `snapshot-${randomUUID()}`,
     );
+  }
+
+  outputStats(): { assistantTextMessages: number; agentsWithOutput: number; childObservers: number } {
+    const outputMessages = this.projection.messages.filter((message) => message.role === "assistant" && Boolean(message.text));
+    return {
+      assistantTextMessages: outputMessages.length,
+      agentsWithOutput: new Set(outputMessages.map((message) => message.agentId)).size,
+      childObservers: this.childObservers.size,
+    };
   }
 
   async resetAndRefresh(reason: "cursor_gap" | "generation_changed"): Promise<void> {
@@ -243,6 +314,11 @@ class RootAttachment {
 
   async dispose(): Promise<void> {
     this.unsubscribe?.();
+    for (const observer of this.childObservers.values()) {
+      observer.unsubscribe();
+      await observer.connection.dispose();
+    }
+    this.childObservers.clear();
     await this.connection.dispose();
   }
 }
@@ -265,7 +341,7 @@ class PrimeDaemonBridge {
 
   recordError(message: string): void {
     this.lastError = message;
-    process.stderr.write(`[prime-observe] ${message}\n`);
+    process.stderr.write(`[rlm-agent-observatory] ${message}\n`);
   }
 
   recordRecovery(rootPublicId: string, reason: "cursor_gap" | "generation_changed"): void {
@@ -398,15 +474,16 @@ class PrimeDaemonBridge {
         lifecycle: attachment.summary.lifecycle,
         activity: attachment.summary.activity,
         depth: 0,
+        output: attachment.outputStats(),
       })),
       clients: this.clients.size,
-      redaction: "strict-default",
+      redaction: "credential-filtered-local-transcript; reasoning-protected",
       completeness: {
         activeRootRoster: "complete-at-last-poll",
         projection: "atomic-attach-and-resync",
         deltas: "sequenced-live-upserts",
         historicalReplay: "not-available-from-prime-daemon",
-        sensitiveContent: "intentionally-omitted",
+        sensitiveContent: "prompts and credential-filtered tool payloads included on authenticated loopback; raw hidden reasoning never emitted",
       },
       recoveries: {
         count: this.recoveryCount,
@@ -474,7 +551,7 @@ async function main(): Promise<void> {
       connection: "keep-alive",
       "x-accel-buffering": "no",
     });
-    response.write(": prime-observe connected\n\n");
+    response.write(": rlm-agent-observatory connected\n\n");
     const client: SseClient = {
       response,
       requestedRoot: url.searchParams.get("root") ?? undefined,
@@ -487,9 +564,9 @@ async function main(): Promise<void> {
   await once(server, "listening");
   const eventsUrl = `http://${HOST}:${options.port}/events?token=${encodeURIComponent(options.token)}`;
   const dashboardUrl = `${ALLOWED_ORIGIN}/?telemetry=${encodeURIComponent(eventsUrl)}`;
-  process.stdout.write(`Prime Observe bridge: http://${HOST}:${options.port}/health\n`);
+  process.stdout.write(`RLM Agent Observatory bridge for Prime Agent: http://${HOST}:${options.port}/health\n`);
   process.stdout.write(`Dashboard: ${dashboardUrl}\n`);
-  process.stdout.write(`CORS: ${ALLOWED_ORIGIN}; bind: ${HOST}; redaction: strict\n`);
+  process.stdout.write(`CORS: ${ALLOWED_ORIGIN}; bind: ${HOST}; transcript: prompts + credential-filtered tool payloads; reasoning protected\n`);
 
   const shutdown = async (): Promise<void> => {
     server.close();

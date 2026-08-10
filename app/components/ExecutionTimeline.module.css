@@ -959,6 +959,49 @@
   outline-offset: -2px;
 }
 
+/* Readable at operations-console distance without collapsing the track density. */
+.timeline { font-size: 11px; }
+.header { min-height: 52px; }
+.eyebrow,
+.streamState,
+.cursorLiveButton > span:nth-child(2),
+.controlLabel,
+.filterButton,
+.timeZoneLabel,
+.rulerCorner,
+.rulerLabel,
+.agentGlyph,
+.agentRole,
+.eventLabel,
+.noActivity,
+.inspectorType,
+.inspectorAgent,
+.inspectorTiming,
+.inspectorDescription,
+.attributes div,
+.inspectorHint { font-size: 9px; }
+.title { font-size: 12px; }
+.summary { font-size: 10px; }
+.summary strong,
+.agentName,
+.inspectorPrimary strong { font-size: 11px; }
+.cursorLiveButton { height: 34px; }
+.cursorLiveButton b,
+.cursorLiveButton strong,
+.rulerCursor span,
+.investigationCursor span { font-size: 8px; }
+.windowButton,
+.filterButton { height: 25px; font-size: 10px; }
+.filterBar { min-height: 35px; }
+.rulerRow { height: 32px; }
+.agentRow { min-height: 42px; }
+.agentTrack { min-height: 41px; }
+.agentGlyph { width: 26px; height: 26px; }
+.eventSpan { top: 10px; height: 21px; }
+.eventLabel { line-height: 19px; }
+.inspector { min-height: 42px; }
+.emptyState { font-size: 10px; }
+
 @keyframes timelinePulse {
   70% {
     box-shadow: 0 0 0 4px rgb(212 255 55 / 0%);

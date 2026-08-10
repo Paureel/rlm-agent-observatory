@@ -11,6 +11,7 @@ import type {
   TruthSource,
   WorkMode,
 } from "./prime-telemetry";
+import { dashboardStatusHistoryKey } from "./prime-telemetry";
 
 export type ProjectionProvenance = TruthSource | "unknown";
 export type ProjectionTimeKnowledge = "exact" | "open" | "unknown";
@@ -279,7 +280,7 @@ function entityReference(
     case "agent":
       return { kind, id, agentId: id, key: telemetryAgentKey(id) };
     case "status":
-      return { kind, id, agentId, key: telemetryStatusKey(agentId ?? id) };
+      return { kind, id, agentId, key: telemetryStatusKey(id) };
     case "message":
       return { kind, id, agentId, key: telemetryMessageKey(agentId ?? "unknown", id) };
     case "tool":
@@ -372,6 +373,15 @@ function sortSpan(left: TelemetryTimelineSpan, right: TelemetryTimelineSpan): nu
   return left.key.localeCompare(right.key);
 }
 
+function statusObservationId(status: DashboardSnapshot["statuses"][number]): string {
+  return [
+    status.agentId,
+    status.since,
+    status.mode,
+    status.toolCallId ?? status.toolName ?? "state",
+  ].join(":");
+}
+
 export function projectDashboardSnapshot(
   snapshot: DashboardSnapshot,
   context: TelemetryProjectionContext = {},
@@ -392,6 +402,18 @@ export function projectDashboardSnapshot(
   };
 
   const agentIds = new Set(snapshot.agents.map((agent) => agent.id));
+  const statusObservationsByKey = new Map(
+    (snapshot.statusHistory ?? []).map((status) => [dashboardStatusHistoryKey(status), status]),
+  );
+  for (const status of snapshot.statuses) {
+    statusObservationsByKey.set(dashboardStatusHistoryKey(status), status);
+  }
+  const statusObservations = [...statusObservationsByKey.values()].sort((left, right) => {
+    const agentOrder = left.agentId.localeCompare(right.agentId);
+    if (agentOrder !== 0) return agentOrder;
+    const timeOrder = Date.parse(left.since) - Date.parse(right.since);
+    return timeOrder || dashboardStatusHistoryKey(left).localeCompare(dashboardStatusHistoryKey(right));
+  });
   const toolKeys = new Set(
     snapshot.tools.map((tool) => telemetryToolKey(tool.agentId, tool.id)),
   );
@@ -425,8 +447,8 @@ export function projectDashboardSnapshot(
     });
   }
 
-  for (const status of snapshot.statuses) {
-    const subject = entityReference("status", status.agentId, status.agentId);
+  for (const status of statusObservations) {
+    const subject = entityReference("status", statusObservationId(status), status.agentId);
     addEvidence("declared_evidence", subject, null, {
       objectResolved: null,
       source: status.evidence.source,
@@ -536,7 +558,7 @@ export function projectDashboardSnapshot(
     .map((agent): TelemetryAgentNode => {
       const status = statusesByAgent.get(agent.id);
       const statusRef = status
-        ? entityReference("status", status.agentId, status.agentId)
+        ? entityReference("status", statusObservationId(status), status.agentId)
         : null;
       const children = (childrenByParent.get(agent.id) ?? [])
         .slice()
@@ -615,25 +637,35 @@ export function projectDashboardSnapshot(
     .sort((left, right) => left.depth - right.depth || left.id.localeCompare(right.id));
 
   const timelineSpans: TelemetryTimelineSpan[] = [];
-  for (const status of snapshot.statuses) {
-    const source = entityReference("status", status.agentId, status.agentId);
-    const start = exactProjectionTime(status.since);
-    const end = openProjectionTime();
-    timelineSpans.push({
-      key: spanKey(source.key),
-      kind: "status",
-      agentId: status.agentId,
-      agentKey: telemetryAgentKey(status.agentId),
-      sourceKey: source.key,
-      sourceId: status.agentId,
-      label: null,
-      state: status.mode,
-      semanticKind: null,
-      start,
-      end,
-      ...timelineTimes(start, end),
-      evidenceKeys: evidenceBySubject.get(source.key) ?? [],
-    });
+  const statusObservationsByAgent = new Map<string, typeof statusObservations>();
+  for (const status of statusObservations) {
+    const observations = statusObservationsByAgent.get(status.agentId) ?? [];
+    observations.push(status);
+    statusObservationsByAgent.set(status.agentId, observations);
+  }
+  for (const observations of statusObservationsByAgent.values()) {
+    for (let index = 0; index < observations.length; index += 1) {
+      const status = observations[index];
+      const nextStatus = observations[index + 1];
+      const source = entityReference("status", statusObservationId(status), status.agentId);
+      const start = exactProjectionTime(status.since);
+      const end = nextStatus ? exactProjectionTime(nextStatus.since) : openProjectionTime();
+      timelineSpans.push({
+        key: spanKey(source.key),
+        kind: "status",
+        agentId: status.agentId,
+        agentKey: telemetryAgentKey(status.agentId),
+        sourceKey: source.key,
+        sourceId: statusObservationId(status),
+        label: null,
+        state: status.mode,
+        semanticKind: null,
+        start,
+        end,
+        ...timelineTimes(start, end),
+        evidenceKeys: evidenceBySubject.get(source.key) ?? [],
+      });
+    }
   }
   for (const tool of snapshot.tools) {
     const source = entityReference("tool", tool.id, tool.agentId);
@@ -662,15 +694,15 @@ export function projectDashboardSnapshot(
   timelineSpans.sort(sortSpan);
 
   const activityEvents: TelemetryActivityEvent[] = [];
-  for (const status of snapshot.statuses) {
-    const source = entityReference("status", status.agentId, status.agentId);
+  for (const status of statusObservations) {
+    const source = entityReference("status", statusObservationId(status), status.agentId);
     activityEvents.push({
       key: activityKey(source.key, "status_since"),
       kind: "status_since",
       agentId: status.agentId,
       agentKey: telemetryAgentKey(status.agentId),
       sourceKey: source.key,
-      sourceId: status.agentId,
+      sourceId: statusObservationId(status),
       at: exactProjectionTime(status.since),
       mode: status.mode,
       toolCallId: status.toolCallId ?? null,

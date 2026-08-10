@@ -381,7 +381,7 @@ function buildLayout(
 
   for (const node of labelCandidates) {
     const placement = labelPlacement(node.angle, node.depth);
-    const labelWidth = Math.min(node.agent.name.length, 19) * 5.45 + 4;
+    const labelWidth = Math.min(node.agent.name.length, 19) * 6.2 + 6;
     const labelX = node.x + placement.x;
     const labelY = node.y + placement.y;
     const left =
@@ -391,10 +391,10 @@ function buildLayout(
           ? labelX - labelWidth
           : labelX - labelWidth / 2;
     const bounds = {
-      bottom: labelY + 17,
+      bottom: labelY + 20,
       left,
       right: left + labelWidth,
-      top: labelY - 10,
+      top: labelY - 12,
     };
     const touchesNode = nodes.some((other) => {
       if (other.agent.id === node.agent.id) return false;
@@ -790,11 +790,8 @@ export function AgentTopology({
                   const isSelected = agent.id === effectiveSelectedId;
                   const isDetailed = agent.id === detailId;
                   const showLabel =
-                    node.labelVisible ||
-                    highlightedPath.has(agent.id) ||
-                    isSelected ||
-                    isDetailed ||
-                    isRoot;
+                    isRoot ||
+                    (!isDetailed && (node.labelVisible || isSelected));
                   const label = labelPlacement(node.angle, node.depth);
                   const children = layout.childrenById.get(agent.id) ?? [];
                   const parentExists =
@@ -895,7 +892,7 @@ export function AgentTopology({
                           <tspan
                             className={styles.nodeMeta}
                             x={label.x}
-                            dy="13"
+                            dy="14"
                           >
                             {`L${node.depth} \u00b7 ${STATUS_LABEL[agent.status]}`}
                           </tspan>

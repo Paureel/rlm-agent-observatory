@@ -1,10 +1,10 @@
-import { KnowledgeDashboard } from "../components/KnowledgeDashboard";
+import { redirect } from "next/navigation";
 
 export const metadata = {
   title: "Knowledge Base",
-  description: "Durable memories, skills, prompt notes, subagents, and refinements learned by Prime Agent.",
+  description: "Durable memories, skills, prompt notes, and refinements from a connected Prime Agent run.",
 };
 
 export default function KnowledgePage() {
-  return <KnowledgeDashboard />;
+  redirect("/?tab=knowledge");
 }

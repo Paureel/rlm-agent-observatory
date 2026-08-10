@@ -5,32 +5,25 @@ import test from "node:test";
 async function render(pathname = "/") {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
+  const { default: handleRequest } = await import(workerUrl.href);
 
-  return worker.fetch(
+  return handleRequest(
     new Request(`http://localhost${pathname}`, {
       headers: { accept: "text/html" },
     }),
-    {
-      ASSETS: {
-        fetch: async () => new Response("Not found", { status: 404 }),
-      },
-    },
-    {
-      waitUntil() {},
-      passThroughOnException() {},
-    },
   );
 }
 
-test("server-renders the Prime observability command center", async () => {
+test("server-renders the independent RLM Agent Observatory", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /PRIME/);
-  assert.match(html, /OBSERVE/);
+  assert.match(html, /RLM AGENT OBSERVATORY/);
+  assert.doesNotMatch(html, /INDEPENDENT · PRIME AGENT COMPATIBLE/);
+  assert.doesNotMatch(html, /NOT AFFILIATED WITH PRIME INTELLECT · NOTICE/);
+  assert.doesNotMatch(html, /PRIME\s*\/\s*OBSERVE/);
   assert.match(html, /NO TELEMETRY/);
   assert.match(html, /No live telemetry or project loaded/);
   assert.match(html, /SAVE \/ LOAD/);
@@ -59,38 +52,49 @@ test("keeps live telemetry, causal replay, and provenance explicit", async () =>
   assert.match(dashboard, /CAUSAL CALL GRAPH/);
   assert.match(dashboard, /arguments redacted/);
   assert.match(dashboard, /selectedDaemonRelatedSpans/);
+  assert.match(dashboard, /PAUSED · RESUME/);
+  assert.match(dashboard, /renderIntervalMs: 180/);
   assert.match(telemetry, /isLoopbackPrimeTelemetryUrl/);
   assert.match(telemetry, /resyncing/);
+  assert.match(telemetry, /coalesce/);
+  assert.match(telemetry, /sameEndpoint/);
   assert.match(projection, /unknownProjectionTime/);
   assert.match(projection, /causalEvidence/);
   assert.match(timeline, /Investigation time cursor/);
   assert.match(topology, /across \$\{layout\.maxDepth\} subagent layers/);
   assert.match(progress, /BUILD WAVE 05/);
+  assert.doesNotMatch(dashboard, /prime-butterfly\.svg|PRIME\s*\/\s*OBSERVE/);
 });
 
 test("server-renders the live progress surface", async () => {
   const response = await render("/progress");
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /PRIME \/ BUILD CONTROL/);
+  assert.match(html, /RLM AGENT OBSERVATORY/);
   assert.match(html, /Build progress, 100 percent/);
   assert.match(html, /Live Luna\/max daemon stream, redaction, provenance/);
   assert.match(html, /Release gate passed/);
 });
 
-test("server-renders the searchable Knowledge workspace", async () => {
-  const response = await render("/knowledge");
+test("server-renders Knowledge as the second surface of one app", async () => {
+  const response = await render("/?tab=knowledge");
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.match(html, /KNOWLEDGE MAP/);
-  assert.match(html, /Memories/);
-  assert.match(html, /Skills/);
-  assert.match(html, /Prompt Notes/);
-  assert.match(html, /Subagents/);
-  assert.match(html, /Refinements/);
+  assert.match(html, /Memories/i);
+  assert.match(html, /Skills/i);
+  assert.match(html, /Prompt Notes/i);
+  assert.doesNotMatch(html, />SUBAGENTS</i);
+  assert.match(html, /Refinements/i);
   assert.match(html, /EXPORT TO EXCEL/);
   assert.match(html, /KNOWLEDGE TIMELINE/);
   assert.match(html, /KNOWLEDGE INSPECTOR/);
+  assert.match(html, /NO PROJECT KNOWLEDGE LOADED/);
+  assert.doesNotMatch(html, /Retry flaky authentication tests/);
+
+  const alias = await render("/knowledge");
+  assert.equal(alias.status, 307);
+  assert.match(alias.headers.get("location") ?? "", /\?tab=knowledge$/);
 });
 
 test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
@@ -108,41 +112,76 @@ test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
   assert.match(dashboard, /Resize Title column/);
   assert.match(dashboard, /Resize Source Agent column/);
   assert.match(dashboard, /<svg className=\{styles\.connections\}/);
+  assert.match(dashboard, /className=\{styles\.knowledgeIcon\}/);
   assert.doesNotMatch(dashboard, /depthRing|depthOne|depthTwo|depthThree/);
   assert.doesNotMatch(dashboard, /Durable learning registry/);
   assert.doesNotMatch(dashboard, /5 durable classes · linked lineage/);
   assert.doesNotMatch(dashboard, /aria-label="Traces"/);
-  assert.match(vault, /LOAD & RESUME/);
+  assert.match(vault, /LOAD PROJECT/);
   assert.match(vault, /SAVE CURRENT/);
 });
 
-test("OV and Knowledge use deliberate route transitions", async () => {
-  const [transition, dashboard, knowledge, globals] = await Promise.all([
-    readFile(new URL("../app/components/RouteTransitionLink.tsx", import.meta.url), "utf8"),
+test("packages the Prime Agent MIT attribution without presenting it as UI branding", async () => {
+  const [sourceNotice, publicNotice, brand] = await Promise.all([
+    readFile(new URL("../THIRD_PARTY_NOTICES.md", import.meta.url), "utf8"),
+    readFile(new URL("../public/third-party-notices.txt", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/RlmAgentObservatoryBrand.tsx", import.meta.url), "utf8"),
+  ]);
+  for (const notice of [sourceNotice, publicNotice]) {
+    assert.match(notice, /Copyright \(c\) 2025 Mario Zechner/);
+    assert.match(notice, /Copyright \(c\) 2026 Prime Intellect/);
+    assert.match(notice, /not affiliated with, sponsored by, or endorsed by Prime Intellect/i);
+    assert.match(notice, /MIT License/);
+  }
+  assert.doesNotMatch(brand, /PRIME AGENT COMPATIBLE|NOT AFFILIATED/);
+});
+
+test("OV and Knowledge are persistent tabs in one unified project shell", async () => {
+  const [shell, context, dashboard, knowledge, globals] = await Promise.all([
+    readFile(new URL("../app/components/RlmAgentObservatoryApp.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/UnifiedProjectContext.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/Dashboard.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/KnowledgeDashboard.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
   ]);
-  assert.match(transition, /data-route-leaving/);
-  assert.match(transition, /router\.push/);
-  assert.match(dashboard, /RouteTransitionLink/);
-  assert.match(knowledge, /RouteTransitionLink/);
-  assert.match(globals, /html\[data-route-leaving="true"\]/);
+  assert.match(shell, /<Dashboard \/>/);
+  assert.match(shell, /<KnowledgeDashboard \/>/);
+  assert.match(shell, /hidden=\{activeSurface !== "overview"\}/);
+  assert.match(shell, /hidden=\{activeSurface !== "knowledge"\}/);
+  assert.match(context, /loadedProject\?\.payload\.knowledge\.items \?\? liveKnowledge/);
+  assert.match(context, /run,\s*knowledge:/);
+  assert.match(context, /unloadProject/);
+  assert.match(dashboard, /setActiveSurface\("knowledge"\)/);
+  assert.match(knowledge, /setActiveSurface\("overview"\)/);
+  assert.doesNotMatch(knowledge, /const knowledgeItems|run_326|Retry flaky authentication tests/);
+  assert.doesNotMatch(globals, /data-route-leaving/);
 });
 
-test("workspace states use durable metadata and blob-backed payloads", async () => {
-  const [route, schema, stateTypes, dashboard] = await Promise.all([
-    readFile(new URL("../app/api/states/route.ts", import.meta.url), "utf8"),
-    readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
+test("workspace states are local, portable, bounded, and schema validated", async () => {
+  const [store, stateTypes, vault, dashboard, health, middleware] = await Promise.all([
+    readFile(new URL("../app/lib/workspace-state-store.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/lib/workspace-state.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/WorkspaceStateVault.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/Dashboard.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/health/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../proxy.ts", import.meta.url), "utf8"),
   ]);
-  assert.match(route, /env\.STATE_BLOBS\.put/);
-  assert.match(route, /workspace_states/);
-  assert.match(route, /MAX_STATE_BYTES/);
-  assert.match(schema, /idx_workspace_states_created_at/);
-  assert.match(stateTypes, /prime-observe-state@1/);
+  assert.match(store, /indexedDB\.open/);
+  assert.match(store, /MAX_SAVED_WORKSPACE_STATES/);
+  assert.match(store, /MAX_WORKSPACE_STATE_BYTES/);
+  assert.match(stateTypes, /rlm-agent-observatory-project@2/);
+  assert.match(stateTypes, /prime-observe-project@2/);
+  assert.match(stateTypes, /rlm-agent-observatory-project-file@1/);
+  assert.match(stateTypes, /run: RunViewState/);
+  assert.match(stateTypes, /knowledge: KnowledgeViewState/);
+  assert.match(vault, /IMPORT PROJECT/);
+  assert.match(vault, /CONFIRM DELETE/);
+  assert.match(vault, /\.rlmobservatory\.json/);
+  assert.doesNotMatch(vault, /fetch\("\/api\/states/);
   assert.match(dashboard, /SAVED REPLAY/);
-  assert.match(dashboard, /RETURN TO LIVE STREAM/);
+  assert.match(dashboard, /UNLOAD PROJECT/);
   assert.match(dashboard, /token\|secret\|key\|auth\|credential/);
+  assert.match(health, /browser-indexeddb/);
+  assert.match(middleware, /Content-Security-Policy/);
+  assert.match(middleware, /X-Frame-Options/);
 });

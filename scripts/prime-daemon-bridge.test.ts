@@ -12,6 +12,9 @@ import {
 } from "./prime-daemon-contract.js";
 import type { SessionSummary } from "../upstream/prime-agent/packages/coding-agent/src/modes/daemon/daemon-session-list.js";
 import type { AgentConnectionSnapshot } from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/types.js";
+import { mergeDashboardSnapshotHistory } from "../app/lib/prime-telemetry.js";
+import { projectDashboardSnapshot } from "../app/lib/telemetry-projection.js";
+import { deriveKnowledgeFromRun } from "../app/lib/run-knowledge.js";
 
 function fixture(): { summary: SessionSummary; snapshot: AgentConnectionSnapshot } {
   const summary = {
@@ -70,19 +73,21 @@ function fixture(): { summary: SessionSummary; snapshot: AgentConnectionSnapshot
   return { summary, snapshot };
 }
 
-test("snapshot is atomic, validly identified, and strictly redacted", () => {
+test("snapshot exposes prompts while keeping daemon identities and goal internals private", () => {
   const { summary, snapshot } = fixture();
   const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
   assert.equal(normalized.rootPublicId, opaqueId("root", "session-secret"));
   assert.equal(normalized.snapshot.agents.length, 2);
-  assert.equal(normalized.snapshot.messages[0].text, undefined);
+  assert.equal(normalized.snapshot.messages[0].contentKind, "prompt");
+  assert.equal(normalized.snapshot.messages[0].text, "SECRET PROMPT");
+  assert.equal(normalized.snapshot.messages[0].sensitivity, "standard");
   const serialized = JSON.stringify(normalized);
-  for (const secret of ["SECRET", "C:/secret", "session-secret", "active-root", "active-child-secret", "child-secret-id"]) {
+  for (const secret of ["C:/secret", "session-secret", "active-root", "active-child-secret", "child-secret-id", "SECRET CHILD PROMPT", "SECRET GOAL"]) {
     assert.equal(serialized.includes(secret), false, `leaked ${secret}`);
   }
 });
 
-test("tool events never serialize arguments or output", () => {
+test("tool events expose labeled input/output while preserving opaque call identity", () => {
   const { summary, snapshot } = fixture();
   const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
   const payloads = normalizeConnectionEvent(
@@ -102,9 +107,112 @@ test("tool events never serialize arguments or output", () => {
     "2026-08-09T20:01:00.000Z",
   );
   const serialized = JSON.stringify(payloads);
-  assert.equal(serialized.includes("SECRET"), false);
+  assert.equal(serialized.includes("SECRET OUTPUT"), true);
   assert.equal(serialized.includes("call-secret"), false);
-  assert.equal(payloads.length, 2);
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[0]?.type, "message.upsert");
+  assert.equal(payloads[0]?.type === "message.upsert" ? payloads[0].message.contentKind : undefined, "tool_result");
+});
+
+test("completed tool spans retain their original start time", () => {
+  const { summary, snapshot } = fixture();
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const startPayloads = normalizeConnectionEvent(
+    normalized.rootPublicId,
+    normalized.snapshot.rootAgentId,
+    {
+      type: "session_event",
+      event: { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash" },
+    } as never,
+    "2026-08-09T20:01:00.000Z",
+  );
+  const endPayloads = normalizeConnectionEvent(
+    normalized.rootPublicId,
+    normalized.snapshot.rootAgentId,
+    {
+      type: "session_event",
+      event: { type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", isError: false },
+    } as never,
+    "2026-08-09T20:02:00.000Z",
+  );
+  const completed = [...startPayloads, ...endPayloads].reduce(applyDashboardPayload, normalized.snapshot);
+  const tool = completed.tools.find((item) => item.name === "bash");
+  assert.equal(tool?.startedAt, "2026-08-09T20:01:00.000Z");
+  assert.equal(tool?.endedAt, "2026-08-09T20:02:00.000Z");
+  assert.equal(tool?.phase, "succeeded");
+});
+
+test("the transcript labels prompts and tool arguments but protects raw reasoning", () => {
+  const { summary, snapshot } = fixture();
+  snapshot.messages.push({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "SECRET HIDDEN REASONING" },
+      { type: "text", text: "Visible status: tests are running." },
+      { type: "toolCall", id: "secret-call", name: "bash", arguments: { command: "SECRET COMMAND" } },
+    ],
+    timestamp: 1_700_000_000_100,
+  } as never);
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const assistant = normalized.snapshot.messages.find((message) => message.role === "assistant");
+  assert.equal(assistant?.text, "Visible status: tests are running.");
+  const serialized = JSON.stringify(normalized.snapshot.messages);
+  assert.equal(serialized.includes("SECRET HIDDEN REASONING"), false);
+  assert.equal(serialized.includes("SECRET COMMAND"), true);
+  assert.equal(serialized.includes("SECRET PROMPT"), true);
+  assert.equal(normalized.snapshot.messages.some((message) => message.contentKind === "reasoning_protected"), true);
+  assert.equal(normalized.snapshot.messages.some((message) => message.contentKind === "tool_arguments"), true);
+
+  const payloads = normalizeConnectionEvent(
+    normalized.rootPublicId,
+    normalized.snapshot.rootAgentId,
+    {
+      type: "session_event",
+      event: {
+        type: "message_update",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Visible streaming partial" }],
+          timestamp: 1_700_000_000_200,
+        },
+        assistantMessageEvent: { type: "text_delta", delta: "partial" },
+      },
+    } as never,
+    "2026-08-09T20:01:00.000Z",
+  );
+  assert.equal(payloads[0]?.type, "message.upsert");
+  assert.equal(payloads[0]?.type === "message.upsert" ? payloads[0].message.text : undefined, "Visible streaming partial");
+  assert.equal(payloads[0]?.type === "message.upsert" ? payloads[0].message.phase : undefined, "partial");
+});
+
+test("Knowledge uses only structured Prime harness records, never transcript prose", () => {
+  const { summary, snapshot } = fixture();
+  snapshot.messages.push({
+    role: "assistant",
+    content: [{ type: "text", text: "**Skills**\nmade-up: This prose must not become knowledge." }],
+    timestamp: 1_700_000_000_300,
+  } as never);
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const state = {
+    snapshot: normalized.snapshot,
+    rootSessionId: normalized.rootPublicId,
+  } as never;
+  assert.deepEqual(deriveKnowledgeFromRun(state), []);
+
+  normalized.snapshot.knowledge = [{
+    id: "harness:global:skill:real",
+    type: "Skill",
+    title: "Native skill",
+    sourceAgent: "Prime harness",
+    sourceRun: normalized.rootPublicId,
+    trigger: "refine_complete",
+    outcome: "Persisted",
+    content: "Structured record",
+    tags: ["prime-harness"],
+    version: "v1",
+    updatedAt: "2026-08-09T20:01:00.000Z",
+  }];
+  assert.equal(deriveKnowledgeFromRun(state)[0]?.title, "Native skill");
 });
 
 test("adapter envelopes keep a contiguous projection", () => {
@@ -125,6 +233,94 @@ test("adapter envelopes keep a contiguous projection", () => {
   assert.equal(envelope.schema, "prime-dashboard.v1");
   assert.deepEqual(envelope.cursor, { generation: "bridge-test", sequence: 1 });
   assert.equal(envelope.source, "daemon");
+});
+
+test("status transitions remain queryable as closed historical spans", () => {
+  const { summary, snapshot } = fixture();
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const rootAgentId = normalized.snapshot.rootAgentId;
+  const testing = {
+    ...normalized.snapshot.statuses[0],
+    mode: "testing" as const,
+    since: "2026-08-09T20:01:00.000Z",
+  };
+  const waiting = {
+    ...testing,
+    mode: "waiting_on_model" as const,
+    since: "2026-08-09T20:02:00.000Z",
+  };
+  const afterTesting = applyDashboardPayload(normalized.snapshot, { type: "status.upsert", status: testing });
+  const afterWaiting = applyDashboardPayload(afterTesting, { type: "status.upsert", status: waiting });
+
+  assert.deepEqual(
+    afterWaiting.statusHistory?.filter((status) => status.agentId === rootAgentId).map((status) => status.mode),
+    ["executing", "testing", "waiting_on_model"],
+  );
+  const spans = projectDashboardSnapshot(afterWaiting).timelineSpans.filter(
+    (span) => span.agentId === rootAgentId && span.kind === "status",
+  );
+  assert.equal(spans.length, 3);
+  assert.equal(spans[0].end.iso, "2026-08-09T20:01:00.000Z");
+  assert.equal(spans[1].end.iso, "2026-08-09T20:02:00.000Z");
+  assert.equal(spans[2].end.knowledge, "open");
+});
+
+test("same-state replacement snapshots retain the original start and history", () => {
+  const { summary, snapshot } = fixture();
+  const first = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z").snapshot;
+  const replacement = normalizeSnapshot(summary, snapshot, "2026-08-09T20:05:00.000Z").snapshot;
+  const merged = mergeDashboardSnapshotHistory(first, replacement);
+
+  assert.equal(merged.statuses[0].since, "2026-08-09T20:00:00.000Z");
+  assert.equal(
+    merged.statusHistory?.filter((status) => status.agentId === merged.rootAgentId).length,
+    1,
+  );
+});
+
+test("authoritative idle run state suppresses stale active-tool telemetry", () => {
+  const { summary, snapshot } = fixture();
+  summary.activity = "idle";
+  summary.isSessionActive = false;
+
+  // Deliberately leave every lower-level working flag contradictory. This is
+  // the real completed-run failure mode: the roster is idle while the attach
+  // snapshot still reports streaming and an active ipython call.
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:05:00.000Z").snapshot;
+  const rootStatus = normalized.statuses.find((status) => status.agentId === normalized.rootAgentId);
+
+  assert.equal(rootStatus?.mode, "idle");
+  assert.equal(rootStatus?.toolName, undefined);
+  assert.deepEqual(normalized.tools, []);
+  assert.equal(rootStatus?.evidence.signals.includes("runActivity=idle"), true);
+  assert.equal(rootStatus?.evidence.signals.includes("staleActiveToolsSuppressed=true"), true);
+});
+
+test("idle replacement removes an untrustworthy open tool without deleting completed history", () => {
+  const { summary, snapshot } = fixture();
+  const working = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z").snapshot;
+  working.tools.push({
+    id: "completed-tool",
+    agentId: working.rootAgentId,
+    name: "bash",
+    phase: "succeeded",
+    startedAt: "2026-08-09T19:58:00.000Z",
+    endedAt: "2026-08-09T19:59:00.000Z",
+    semanticKind: "shell",
+    evidence: { source: "daemon", confidence: "exact", signals: ["fixture"] },
+  });
+  summary.activity = "idle";
+  summary.isSessionActive = false;
+  const idle = normalizeSnapshot(summary, snapshot, "2026-08-09T20:05:00.000Z").snapshot;
+  const merged = mergeDashboardSnapshotHistory(working, idle);
+
+  assert.equal(merged.statuses.find((status) => status.agentId === merged.rootAgentId)?.mode, "idle");
+  assert.equal(merged.tools.some((tool) => tool.name === "ipython"), false);
+  assert.equal(merged.tools.find((tool) => tool.id === "completed-tool")?.phase, "succeeded");
+  assert.deepEqual(
+    merged.statusHistory?.filter((status) => status.agentId === merged.rootAgentId).map((status) => status.mode),
+    ["executing", "idle"],
+  );
 });
 
 test("an older refresh snapshot never regresses the observed Prime cursor", () => {

@@ -8,6 +8,7 @@ import { defaultDaemonSocketPath } from "../upstream/prime-agent/packages/coding
 const promptPath = resolve(
   process.argv[2] ?? "docs/live-prime-validation-prompt.txt",
 );
+const runName = process.argv[3] ?? "observability-validation";
 const prompt = await readFile(promptPath, "utf8");
 const client = new DaemonClient(defaultDaemonSocketPath());
 
@@ -16,7 +17,7 @@ try {
   const created = await client.request({
     type: "create",
     lifecycle: "resident",
-    name: "observability-validation",
+    name: runName,
     config: {
       cwd: resolve("upstream/prime-agent"),
       provider: "openai-codex",

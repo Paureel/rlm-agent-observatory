@@ -1,42 +1,134 @@
-# Prime / Observe
+<p align="center">
+  <img src="public/brand/rlm-agent-observatory.svg" width="88" height="88" alt="RLM Agent Observatory mark">
+</p>
 
-A dense, real-time observability command center for deeply recursive [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent) runs. It combines a circular five-layer topology, synchronized execution timeline, activity stream, agent inspector, and causal replay in one screen.
+<h1 align="center">RLM Agent Observatory</h1>
 
-The default page is an explicitly labeled 20-agent simulated run so the full layout is reviewable without a daemon. A validated local SSE path switches every data-bearing pane to redacted, source-accurate Prime daemon telemetry.
+<p align="center">
+  A standalone command center for inspecting deeply recursive agent runs in real time—and replaying them later without losing their knowledge state.
+</p>
 
-## Run locally
+<p align="center">
+  <a href="https://github.com/Paureel/rlm-agent-observatory/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Paureel/rlm-agent-observatory/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-d4ff37.svg"></a>
+  <a href="prime-agent.lock.json"><img alt="Prime Agent 0.7.1" src="https://img.shields.io/badge/Prime%20Agent-pinned%200.7.1-9c7cff.svg"></a>
+  <a href="package.json"><img alt="Node 22.13 or newer" src="https://img.shields.io/badge/Node-%E2%89%A522.13-2de2b4.svg?logo=nodedotjs&logoColor=white"></a>
+  <a href="https://github.com/Paureel"><img alt="GitHub Paureel" src="https://img.shields.io/badge/GitHub-Paureel-181717.svg?logo=github"></a>
+  <a href="https://www.linkedin.com/in/agpphd/"><img alt="LinkedIn Aurél Prósz" src="https://img.shields.io/badge/LinkedIn-Aur%C3%A9l%20Pr%C3%B3sz-0A66C2.svg?logo=linkedin&logoColor=white"></a>
+  <a href="https://x.com/aurel_pr"><img alt="X @aurel_pr" src="https://img.shields.io/badge/X-%40aurel__pr-000000.svg?logo=x&logoColor=white"></a>
+</p>
 
-Requires Node.js 22.13 or newer.
+RLM Agent Observatory turns Prime Agent’s public daemon stream into one unified operational view: circular topology, synchronized execution history, structured activity, per-agent transcript output, causal inspection, durable knowledge, and complete project save/load.
 
-```powershell
+The observatory and Prime Agent remain separate repositories. Prime Agent is cloned into the ignored `upstream/prime-agent` dependency directory during installation, pinned to a reviewed commit, and is never committed into this repository.
+
+## What you can inspect
+
+- Recursive topology that remains legible across wide fan-out and deep nesting.
+- A non-resetting execution timeline with live edge, historical cursor, filters, and linked selection.
+- Agent output classified as prompts, assistant output, protected reasoning markers, tool arguments, tool results, and errors.
+- Status, token usage, tasks, evidence, relationships, and source events in the inspector.
+- Prime’s structured durable memories, skills, prompt notes, and refinements—never guessed from transcript prose.
+- Atomic project snapshots that save and restore the run, timeline, transcript, topology, selection, and knowledge together.
+- Authenticated loopback telemetry with bounded buffers, explicit completeness, and credential filtering.
+
+## Quick start
+
+Prerequisites: [Git](https://git-scm.com/) and Node.js 22.13 or newer.
+
+```bash
+git clone https://github.com/Paureel/rlm-agent-observatory.git
+cd rlm-agent-observatory
 npm install
+npm run doctor
 npm run dev
 ```
 
-Open `http://localhost:3000/`. Build progress is available at `http://localhost:3000/progress`.
+`npm install` automatically clones the exact Prime Agent source revision in [`prime-agent.lock.json`](prime-agent.lock.json) and installs its local runtime dependencies with lifecycle scripts disabled. Open `http://localhost:3000` after the dev server starts.
 
-## Attach a real Prime run
+An empty dashboard is intentional: it represents no attached run. Start the local bridge to observe a real Prime session, or load a previously saved project from the header.
 
-The Prime checkout used for validation lives at `upstream/prime-agent` and is intentionally excluded from this site's Git history. With a compatible Prime v0.7.1 daemon running:
+## Observe a real run
 
-```powershell
-npm run telemetry:bridge
+1. Install and start [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent#quick-start) if it is not already installed. On first launch, run `/login` inside Prime Agent and choose your provider.
+2. Start the observatory: `npm run dev`.
+3. In another terminal, start the read-only bridge: `npm run telemetry:bridge`.
+4. Open the **complete Dashboard URL printed by the bridge**. It includes the random loopback token required by the event stream.
+5. Start or resume a Prime Agent run. The bridge discovers active depth-zero roots automatically.
+
+To launch a prompt file through the pinned Luna/max validation harness:
+
+```bash
+npm run telemetry:run -- path/to/prompt.md my-run-name
 ```
 
-Open the complete dashboard URL printed by the bridge. The bridge binds only to `127.0.0.1`, requires a random per-launch token, allows only the local dashboard origin, attaches as a read-only observer, and redacts prompts, reasoning, paths, tool arguments/results, and raw daemon identities. See [scripts/README.md](scripts/README.md) for the exact evidence and completeness contract.
+The bridge binds to `127.0.0.1`, accepts the local dashboard origin only, and does not modify Prime sessions. See [Live-run tutorial](docs/tutorial-live-run.md) and [security model](docs/security-and-privacy.md) before sharing captures or saved projects.
 
-For a local Luna/max validation run:
+## Repository boundary
 
-```powershell
-npm run telemetry:run
+```text
+rlm-agent-observatory/       this repository
+├─ app/                      dashboard, telemetry projection, and project vault
+├─ scripts/                  observer bridge, launcher, installer, checks
+├─ docs/                     tutorials, architecture, operations
+├─ tests/                    production/render integrity checks
+├─ upstream/prime-agent/     ignored dependency checkout; never tracked
+└─ prime-agent.lock.json     reviewed upstream URL, version, and commit
 ```
 
-## Verification
+The boundary is enforced by `.gitignore`, `npm run check:boundary`, and CI. The installer refuses a different origin, refuses a non-pinned version, and will not switch revisions over local changes.
 
-```powershell
-npm test
-npm run telemetry:test
-npx eslint app --ignore-pattern upstream --max-warnings=0
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm run setup:prime` | Clone/verify the pinned Prime Agent dependency and install its workspace packages. |
+| `npm run doctor` | Check Node, Git, repository boundary, pinned revision, and runtime. |
+| `npm run dev` | Start the local dashboard at `http://localhost:3000`. |
+| `npm run start` | Start the built production dashboard on loopback. |
+| `npm run telemetry:bridge` | Attach a token-protected read-only SSE bridge to the Prime daemon. |
+| `npm run telemetry:run -- <prompt> <name>` | Launch a Luna/max Prime root from a prompt file. |
+| `npm run build` | Build the production application. |
+| `npm run verify` | Run the complete production release gate. |
+| `npm test` | Build and run rendered-output checks. |
+| `npm run telemetry:test` | Run the bridge contract, sequence, and redaction tests. |
+| `npm run lint` | Lint first-party source only. |
+| `npm run check:boundary` | Prove no Prime Agent source is tracked here. |
+
+## Production operation
+
+Run the full gate, build, and start the loopback-only application:
+
+```bash
+npm run verify
+npm run build
+npm run start
 ```
 
-The production build uses Vinext for Cloudflare-compatible deployment. The hosted dashboard remains in the honest simulated mode because a browser-hosted site cannot attach directly to a user's local named pipe; real telemetry is deliberately loopback-only.
+`GET /api/health` reports application readiness. `npm start` runs the built standalone server and defaults to `HOST=127.0.0.1` and `PORT=3000`; operators can override those environment variables deliberately. Expose it to another machine only behind an operator-controlled authenticated proxy, and configure an equally strict telemetry origin policy first.
+
+Saved projects live in browser IndexedDB and are never uploaded to the application server. Use `EXPORT` to create a portable `.rlmobservatory.json` backup and `IMPORT PROJECT` to restore it in another compatible browser profile. Treat both the browser profile and exported project files as sensitive.
+
+## Documentation
+
+- [Documentation index](docs/README.md)
+- [Getting started](docs/getting-started.md)
+- [Tutorial: observe a live run](docs/tutorial-live-run.md)
+- [Tutorial: investigate and replay](docs/tutorial-investigation.md)
+- [Tutorial: durable knowledge](docs/tutorial-knowledge.md)
+- [Tutorial: save and restore a project](docs/tutorial-save-and-replay.md)
+- [Architecture and data flow](docs/architecture.md)
+- [Telemetry contract](docs/telemetry-contract.md)
+- [Security and privacy](docs/security-and-privacy.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Development and testing](docs/development.md)
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md), run the full verification suite, and keep all changes outside `upstream/prime-agent`. Security reports belong in the private process described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## License and independence
+
+RLM Agent Observatory is released under the [MIT License](LICENSE). Prime Agent is a separate upstream project distributed under its own MIT license; its required notice is preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This project is independent and is not affiliated with, sponsored by, or endorsed by Prime Intellect, Inc. “Prime Agent” and “Prime Intellect” are used only to identify compatibility and observed telemetry sources.

@@ -1,4 +1,5 @@
 import styles from "./progress.module.css";
+import RlmAgentObservatoryBrand from "../components/RlmAgentObservatoryBrand";
 
 const tracks = [
   { name: "Control surface", owner: "Primary", state: "Integrated", detail: "Shell, inspector, activity stream" },
@@ -16,12 +17,7 @@ export default function ProgressPage() {
   return (
     <main className={styles.page}>
       <header className={styles.header}>
-        <div className={styles.brand}>
-          {/* The bundled SVG is already optimized and must inherit the dashboard filter. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/prime-butterfly.svg" alt="" />
-          <span>PRIME / BUILD CONTROL</span>
-        </div>
+        <RlmAgentObservatoryBrand />
         <div className={styles.live}><i /> BUILD WAVE 05 · COMPLETE</div>
       </header>
 
@@ -56,7 +52,7 @@ export default function ProgressPage() {
 
       <aside className={styles.note}>
         <span>FINAL VERDICT</span>
-        <p>Prime won the blind comparison and met the Datadog-best bar within the daemon telemetry and strict-redaction boundary.</p>
+        <p>RLM Agent Observatory won the blind comparison and met the Datadog-best bar within the Prime Agent daemon telemetry and strict-redaction boundary.</p>
       </aside>
     </main>
   );

@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "dist/**",
     "out/**",
     "build/**",
+    "upstream/**",
+    ".prime-runtime/**",
     "next-env.d.ts",
   ]),
   eslint.configs.recommended,

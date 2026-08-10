@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import styles from "./Dashboard.module.css";
 import ExecutionTimeline, {
   type ExecutionActivityType,
@@ -18,8 +18,9 @@ import {
   type AgentRunStatus,
 } from "../lib/demo-data";
 import { usePrimeTelemetry } from "../lib/use-prime-telemetry";
-import { createPrimeTelemetryState } from "../lib/prime-telemetry";
-import { WORKSPACE_STATE_SCHEMA, type LoadedWorkspaceState, type RunWorkspaceState } from "../lib/workspace-state";
+import { createPrimeTelemetryState, type DashboardMessage } from "../lib/prime-telemetry";
+import { deriveKnowledgeFromRun } from "../lib/run-knowledge";
+import type { RunViewState } from "../lib/workspace-state";
 import {
   projectPrimeTelemetryState,
   type TelemetryActivityEvent,
@@ -28,7 +29,8 @@ import {
   type TelemetryUsageObservation,
 } from "../lib/telemetry-projection";
 import WorkspaceStateVault from "./WorkspaceStateVault";
-import RouteTransitionLink from "./RouteTransitionLink";
+import { useUnifiedProject } from "./UnifiedProjectContext";
+import RlmAgentObservatoryBrand from "./RlmAgentObservatoryBrand";
 
 const statusLabel = {
   working: "Working",
@@ -38,6 +40,8 @@ const statusLabel = {
   complete: "Complete",
   idle: "Idle",
 };
+
+type InspectorTab = "overview" | "output" | "trace" | "context";
 
 const kindGlyph: Record<ActivityKind, string> = {
   code: "±",
@@ -335,6 +339,29 @@ function traceErrorSummary(event: TelemetryActivityEvent | null) {
   return event.phase === "failed" ? "failed · details redacted" : "none emitted";
 }
 
+function outputKindLabel(message: DashboardMessage): string {
+  switch (message.contentKind) {
+    case "prompt": return "PROMPT";
+    case "assistant_output": return message.phase === "partial" ? "ASSISTANT · LIVE" : "ASSISTANT · FINAL";
+    case "reasoning_protected": return "REASONING · PROTECTED";
+    case "tool_arguments": return `TOOL INPUT · ${message.label ?? "TOOL"}`;
+    case "tool_result": return `TOOL RESULT · ${message.label ?? "TOOL"}`;
+    case "agent_event": return "AGENT EVENT";
+    case "system": return "SYSTEM";
+    default: return `${message.role.toUpperCase()} · ${message.phase.toUpperCase()}`;
+  }
+}
+
+function outputKindClass(message: DashboardMessage): string {
+  switch (message.contentKind) {
+    case "prompt": return styles.outputPrompt;
+    case "reasoning_protected": return styles.outputProtected;
+    case "tool_arguments": return styles.outputToolInput;
+    case "tool_result": return styles.outputToolResult;
+    default: return "";
+  }
+}
+
 function Metric({ label, value, unit, alert }: { label: string; value: string; unit?: string; alert?: boolean }) {
   return (
     <div className={styles.metric}>
@@ -346,15 +373,32 @@ function Metric({ label, value, unit, alert }: { label: string; value: string; u
 }
 
 export function Dashboard() {
+  const {
+    setActiveSurface,
+    loadedProject,
+    hasProject,
+    publishLiveProject,
+    publishRunUi,
+    createProjectState,
+    loadProject,
+    unloadProject,
+  } = useUnifiedProject();
   const [selectedId, setSelectedId] = useState("runtime");
   const [live, setLive] = useState(true);
   const [elapsed, setElapsed] = useState(787);
   const [query, setQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"overview" | "trace" | "context">("overview");
+  const [activeTab, setActiveTab] = useState<InspectorTab>("overview");
   const [investigationTime, setInvestigationTime] = useState<number | null>(null);
   const [investigationLabel, setInvestigationLabel] = useState<string | null>(null);
   const [investigationEventId, setInvestigationEventId] = useState<string | null>(null);
-  const [loadedWorkspaceState, setLoadedWorkspaceState] = useState<LoadedWorkspaceState | null>(null);
+  const [outputAutoFollow, setOutputAutoFollow] = useState(true);
+  const [outputUnseenCount, setOutputUnseenCount] = useState(0);
+  const restoredProjectRef = useRef<string | null>(null);
+  const outputScrollRef = useRef<HTMLDivElement | null>(null);
+  const outputAutoFollowRef = useRef(true);
+  const outputAgentRef = useRef<string | null>(null);
+  const outputRevisionRef = useRef("");
+  const outputCountRef = useRef(0);
   const locationSearch = useSyncExternalStore(
     subscribeToLocation,
     getBrowserSearch,
@@ -368,8 +412,9 @@ export function Dashboard() {
   const telemetry = usePrimeTelemetry({
     url: telemetryUrl,
     enabled: telemetryUrl !== null,
+    renderIntervalMs: 180,
   });
-  const loadedRunState = loadedWorkspaceState?.payload.kind === "run" ? loadedWorkspaceState.payload : null;
+  const loadedRunState = loadedProject?.payload.run ?? null;
   const isSavedReplay = loadedRunState !== null;
   const effectiveTelemetryState = loadedRunState ? loadedRunState.telemetryState ?? emptyTelemetryState : telemetry.state;
   const telemetryProjection = useMemo(
@@ -379,7 +424,7 @@ export function Dashboard() {
   const hasDaemonProjection = telemetryProjection !== null && (
     isSavedReplay
       ? loadedRunState?.telemetryState?.snapshot != null
-      : telemetry.isDaemonData && telemetry.status === "live"
+      : telemetry.isDaemonData && telemetry.state.snapshot !== null
   );
   const daemonNodes = useMemo(
     () => telemetryProjection?.agentNodes ?? [],
@@ -465,7 +510,7 @@ export function Dashboard() {
   const daemonTokenTotal = usageTokens(daemonRootUsage);
   const telemetryStatusLabel = isSavedReplay ? "SAVED REPLAY" : telemetry.status.toUpperCase();
   const sourceBadge = isSavedReplay
-    ? `SAVED · ${(loadedWorkspaceState?.name ?? "CHECKPOINT").toUpperCase()}`
+    ? `SAVED · ${(loadedProject?.name ?? "CHECKPOINT").toUpperCase()}`
     : !telemetryUrl
     ? "NO TELEMETRY"
     : hasDaemonProjection
@@ -504,6 +549,22 @@ export function Dashboard() {
   const selectedDaemonTasks = investigationTime === null
     ? effectiveTelemetryState.snapshot?.tasks.filter((task) => task.agentId === selectedDaemonNode?.id) ?? []
     : [];
+  const selectedDaemonOutput = useMemo(() => (
+    (effectiveTelemetryState.snapshot?.messages ?? [])
+      .filter((message) => {
+        if (message.agentId !== selectedDaemonNode?.id || !message.text) return false;
+        const at = Date.parse(message.at);
+        return investigationTime === null || (Number.isFinite(at) && at <= investigationTime);
+      })
+      .slice()
+      .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+  ), [effectiveTelemetryState.snapshot?.messages, investigationTime, selectedDaemonNode?.id]);
+  const selectedDaemonOutputRevision = useMemo(() => {
+    const tail = selectedDaemonOutput.at(-1);
+    return tail
+      ? `${selectedDaemonNode?.id ?? "none"}:${selectedDaemonOutput.length}:${tail.id}:${tail.phase}:${tail.text?.length ?? 0}`
+      : `${selectedDaemonNode?.id ?? "none"}:0`;
+  }, [selectedDaemonNode?.id, selectedDaemonOutput]);
   const timelineNow = runStartedAt + elapsed * 1000;
   const activeTimelineNow = hasDaemonProjection ? daemonNow : timelineNow;
   const daemonViewActiveCount = investigationTime === null
@@ -615,6 +676,71 @@ export function Dashboard() {
     return () => window.clearInterval(timer);
   }, [live]);
 
+  useEffect(() => {
+    const agentId = selectedDaemonNode?.id ?? null;
+    if (outputAgentRef.current === agentId) return;
+    outputAgentRef.current = agentId;
+    outputAutoFollowRef.current = true;
+    outputRevisionRef.current = selectedDaemonOutputRevision;
+    outputCountRef.current = selectedDaemonOutput.length;
+    const timer = window.setTimeout(() => {
+      setOutputAutoFollow(true);
+      setOutputUnseenCount(0);
+      if (activeTab === "output") {
+        const stream = outputScrollRef.current;
+        if (stream) stream.scrollTop = stream.scrollHeight;
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, selectedDaemonNode?.id, selectedDaemonOutput.length, selectedDaemonOutputRevision]);
+
+  useEffect(() => {
+    if (activeTab !== "output" || !outputAutoFollowRef.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      const stream = outputScrollRef.current;
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (selectedDaemonOutputRevision === outputRevisionRef.current) return;
+    const added = Math.max(0, selectedDaemonOutput.length - outputCountRef.current);
+    outputRevisionRef.current = selectedDaemonOutputRevision;
+    outputCountRef.current = selectedDaemonOutput.length;
+    if (activeTab !== "output") return;
+
+    if (!outputAutoFollowRef.current) {
+      setOutputUnseenCount((count) => count + Math.max(1, added));
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      const stream = outputScrollRef.current;
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab, selectedDaemonOutput.length, selectedDaemonOutputRevision]);
+
+  const resumeOutputFollow = () => {
+    outputAutoFollowRef.current = true;
+    setOutputAutoFollow(true);
+    setOutputUnseenCount(0);
+    window.requestAnimationFrame(() => {
+      const stream = outputScrollRef.current;
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    });
+  };
+
+  const toggleOutputFollow = () => {
+    if (!outputAutoFollowRef.current) {
+      resumeOutputFollow();
+      return;
+    }
+    outputAutoFollowRef.current = false;
+    setOutputAutoFollow(false);
+  };
+
   const elapsedText = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
   const visibleActivity = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -649,47 +775,69 @@ export function Dashboard() {
     ? ""
     : utcTimeFormatter.format(new Date(investigationTime));
 
-  const createWorkspaceState = (): RunWorkspaceState => ({
-    schema: WORKSPACE_STATE_SCHEMA,
-    kind: "run",
-    capturedAt: new Date().toISOString(),
-    source: {
-      mode: isSavedReplay ? "saved" : hasDaemonProjection ? "daemon" : "simulated",
-      telemetryUrl: safeTelemetryLocator(telemetryUrl),
-      rootSessionId: effectiveTelemetryState.rootSessionId ?? null,
-      observedAt: effectiveTelemetryState.lastObservedAt ?? null,
-    },
-    telemetryState: hasDaemonProjection ? effectiveTelemetryState : null,
-    ui: { selectedId, live, query, activeTab, investigationTime, investigationLabel, investigationEventId },
-  });
+  const liveRunState = useMemo<RunViewState | null>(() => (
+    telemetry.isDaemonData && telemetry.state.snapshot ? {
+      source: {
+        mode: "daemon",
+        telemetryUrl: safeTelemetryLocator(telemetryUrl),
+        rootSessionId: telemetry.state.rootSessionId ?? null,
+        observedAt: telemetry.state.lastObservedAt ?? null,
+      },
+      telemetryState: telemetry.state,
+      ui: { selectedId, live, query, activeTab, investigationTime, investigationLabel, investigationEventId },
+    } : null
+  ), [activeTab, investigationEventId, investigationLabel, investigationTime, live, query, selectedId, telemetry.isDaemonData, telemetry.state, telemetryUrl]);
+  const liveKnowledge = useMemo(
+    () => liveRunState ? deriveKnowledgeFromRun(telemetry.state) : [],
+    [liveRunState, telemetry.state],
+  );
 
-  const loadWorkspaceState = (state: LoadedWorkspaceState) => {
-    if (state.payload.kind !== "run") return;
-    const restored = state.payload.ui;
-    setLoadedWorkspaceState(state);
-    setSelectedId(restored.selectedId);
-    setLive(false);
-    setQuery(restored.query);
-    setActiveTab(restored.activeTab);
-    setInvestigationTime(restored.investigationTime);
-    setInvestigationLabel(restored.investigationLabel);
-    setInvestigationEventId(restored.investigationEventId);
-  };
+  useEffect(() => {
+    publishLiveProject(liveRunState, liveKnowledge);
+  }, [liveKnowledge, liveRunState, publishLiveProject]);
+
+  useEffect(() => {
+    publishRunUi({ selectedId, live, query, activeTab, investigationTime, investigationLabel, investigationEventId });
+  }, [activeTab, investigationEventId, investigationLabel, investigationTime, live, publishRunUi, query, selectedId]);
+
+  useEffect(() => {
+    if (!loadedProject) {
+      if (!restoredProjectRef.current) return;
+      restoredProjectRef.current = null;
+      const timer = window.setTimeout(() => {
+        setSelectedId(telemetry.state.snapshot?.rootAgentId ?? "runtime");
+        setLive(true);
+        setQuery("");
+        setActiveTab("overview");
+        setInvestigationTime(null);
+        setInvestigationLabel(null);
+        setInvestigationEventId(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    restoredProjectRef.current = loadedProject.id;
+    const restored = loadedProject.payload.run.ui;
+    const timer = window.setTimeout(() => {
+      setSelectedId(restored.selectedId);
+      setLive(false);
+      setQuery(restored.query);
+      setActiveTab(restored.activeTab);
+      setInvestigationTime(restored.investigationTime);
+      setInvestigationLabel(restored.investigationLabel);
+      setInvestigationEventId(restored.investigationEventId);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadedProject, telemetry.state.snapshot?.rootAgentId]);
 
   const resumeLiveStream = () => {
-    setLoadedWorkspaceState(null);
+    unloadProject();
     returnLive();
   };
 
   return (
     <div className={styles.appShell}>
       <header className={styles.topbar}>
-        <div className={styles.brand}>
-          {/* The bundled SVG is already optimized and must inherit the dashboard filter. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/prime-butterfly.svg" alt="" />
-          <b>PRIME</b><span>/ OBSERVE</span>
-        </div>
+        <RlmAgentObservatoryBrand />
         <div className={styles.runCrumb}>
           <span className={hasDaemonProjection ? styles.liveDot : styles.offlineDot} />
           <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "NO RUN"}</b>
@@ -710,7 +858,7 @@ export function Dashboard() {
           </div>
         </div>
         <div className={styles.topActions}>
-          <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} canSave={hasDaemonProjection} saveDisabledReason="Connect live telemetry or load a project before saving." triggerClassName={styles.topStateButton} />
+          <WorkspaceStateVault createState={createProjectState} onLoad={loadProject} canSave={hasProject} saveDisabledReason="Connect live telemetry or load a project before saving." triggerClassName={styles.topStateButton} />
           <button aria-label="Search dashboard" disabled={!hasDaemonProjection} onClick={() => document.getElementById("activity-search")?.focus()}>⌕</button>
           <button aria-label="Open alerts" className={styles.alertButton}>{hasDaemonProjection ? daemonViewSignalCount : 0}</button>
           <button
@@ -727,7 +875,7 @@ export function Dashboard() {
       <nav className={styles.rail} aria-label="Dashboard sections">
         <div className={styles.railTop}>
           <button className={styles.railActive} aria-label="Run overview"><span>OV</span></button>
-          <RouteTransitionLink href="/knowledge" aria-label="Knowledge"><span>KN</span></RouteTransitionLink>
+          <button onClick={() => setActiveSurface("knowledge")} aria-label="Knowledge"><span>KN</span></button>
         </div>
       </nav>
 
@@ -735,10 +883,10 @@ export function Dashboard() {
         {!hasDaemonProjection ? (
           <section className={styles.emptyRunState} aria-label="No live run connected">
             <div className={styles.emptyRunOrb}><i /><span>NO SOURCE</span></div>
-            <p>PRIME AGENT / OBSERVABILITY</p>
+            <p>INDEPENDENT / PRIME AGENT COMPATIBILITY</p>
             <h1>No live telemetry or project loaded</h1>
             <span>Attach the local Prime daemon stream to observe a run, or load a durable checkpoint to resume its exact visualization.</span>
-            <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} canSave={false} saveDisabledReason="There is no run state to save yet." triggerClassName={styles.emptyStateButton} />
+            <WorkspaceStateVault createState={createProjectState} onLoad={loadProject} canSave={false} saveDisabledReason="There is no run state to save yet." triggerClassName={styles.emptyStateButton} />
             <small>{telemetryUrl ? `${telemetryStatusLabel} · waiting for a validated snapshot` : "No telemetry endpoint configured"}</small>
           </section>
         ) : (
@@ -771,8 +919,8 @@ export function Dashboard() {
 
         {isSavedReplay && (
           <section className={styles.savedStateBar} aria-label="Saved workspace state">
-            <div><i /><b>SAVED STATE</b><span>{loadedWorkspaceState?.name ?? "Checkpoint"}</span><time>{loadedWorkspaceState ? new Date(loadedWorkspaceState.createdAt).toLocaleString() : ""}</time><em>immutable replay · agent execution unchanged</em></div>
-            <button onClick={resumeLiveStream}>{telemetryUrl ? "RETURN TO LIVE STREAM" : "RETURN TO CURRENT VIEW"}</button>
+            <div><i /><b>LOADED PROJECT</b><span>{loadedProject?.name ?? "Checkpoint"}</span><time>{loadedProject ? new Date(loadedProject.createdAt).toLocaleString() : ""}</time><em>run + knowledge · immutable replay</em></div>
+            <button onClick={resumeLiveStream}>{telemetryUrl ? "UNLOAD PROJECT · RETURN LIVE" : "UNLOAD PROJECT"}</button>
           </section>
         )}
 
@@ -817,7 +965,7 @@ export function Dashboard() {
           <ExecutionTimeline
             agents={hasDaemonProjection ? daemonTimelineAgents : timelineAgents}
             events={hasDaemonProjection ? daemonTimelineEvents : timelineEvents}
-            now={hasDaemonProjection ? daemonNow : timelineNow}
+            now={hasDaemonProjection && !isSavedReplay && live && telemetry.status === "live" ? undefined : hasDaemonProjection ? daemonNow : timelineNow}
             live={!isSavedReplay && live && (!hasDaemonProjection || telemetry.status === "live")}
             cursorTime={investigationTime}
             onCursorTimeChange={(time) => {
@@ -826,6 +974,7 @@ export function Dashboard() {
             }}
             selectedAgentId={activeSelectedId}
             onSelectedAgentChange={setSelectedId}
+            defaultTimeWindowMs={60 * 60_000}
             onEventActivate={(event) => {
               const start = typeof event.startTime === "number" ? event.startTime : Date.parse(String(event.startTime));
               setSelectedId(event.agentId);
@@ -920,7 +1069,7 @@ export function Dashboard() {
               <span className={styles.role}>{selectedDaemonNode.kind}</span>
             </div>
             <div className={styles.inspectorTabs} role="tablist" aria-label="Daemon agent details">
-              {(["overview", "trace", "context"] as const).map((tab) => (
+              {(["overview", "output", "trace", "context"] as const).map((tab) => (
                 <button key={tab} role="tab" aria-selected={activeTab === tab} onClick={() => setActiveTab(tab)}>{tab}</button>
               ))}
             </div>
@@ -961,6 +1110,49 @@ export function Dashboard() {
                   </section>
                 </>
               )}
+              {activeTab === "output" && (
+                <section className={styles.outputDetail} aria-label={`Agent transcript for ${selectedDaemonNode.label}`}>
+                  <div className={styles.asideLabel}>
+                    <span>AGENT TRANSCRIPT</span>
+                    {investigationTime === null && !isSavedReplay ? (
+                      <button
+                        type="button"
+                        className={`${styles.outputFollowControl} ${outputAutoFollow ? styles.outputFollowing : styles.outputPaused}`}
+                        onClick={toggleOutputFollow}
+                        aria-label={outputAutoFollow ? "Pause transcript following" : `Resume transcript following${outputUnseenCount ? `, ${outputUnseenCount} unseen updates` : ""}`}
+                      >
+                        <i />{outputAutoFollow ? "FOLLOWING" : outputUnseenCount ? `${outputUnseenCount} NEW · RESUME` : "PAUSED · RESUME"}
+                      </button>
+                    ) : (
+                      <em>{investigationTime === null ? "RECORDED" : "AT CURSOR"}</em>
+                    )}
+                  </div>
+                  <div
+                    className={styles.outputStream}
+                    ref={outputScrollRef}
+                    aria-live={outputAutoFollow ? "polite" : "off"}
+                    aria-relevant="additions text"
+                  >
+                    {selectedDaemonOutput.length ? selectedDaemonOutput.map((message) => (
+                      <article key={`${message.agentId}:${message.id}`} className={`${styles.outputEntry} ${outputKindClass(message)}`}>
+                        <div className={styles.outputMeta}>
+                          <time dateTime={message.at}>{utcTimeFormatter.format(new Date(message.at))} UTC</time>
+                          <span>{outputKindLabel(message)}</span>
+                          {message.contentKind !== "prompt" && message.sensitivity && message.sensitivity !== "standard" && <em>{message.sensitivity === "protected" ? "PRIVATE · NOT EXPOSED" : "LOCAL SENSITIVE DATA"}</em>}
+                        </div>
+                        <pre>{message.text}</pre>
+                      </article>
+                    )) : (
+                      <div className={styles.outputEmpty}>
+                        <i />
+                        <b>No transcript content emitted for this agent yet.</b>
+                        <span>Prompts, visible answers, protected-reasoning markers, and tool input/output will appear here as Prime emits them.</span>
+                      </div>
+                    )}
+                  </div>
+                  <p className={styles.outputNotice}>Authenticated loopback transcript. Prompts are shown in full. Credential-filtered tool payloads are marked as local sensitive data. Raw private chain-of-thought is never exposed; its presence is marked explicitly.</p>
+                </section>
+              )}
               {activeTab === "trace" && (
                 <>
                   <section className={styles.detailSection}>
@@ -978,7 +1170,7 @@ export function Dashboard() {
                       <div><dt>Timing</dt><dd>{selectedDaemonTraceSpan ? `${selectedDaemonTraceSpan.start.iso ?? "unknown"} → ${selectedDaemonTraceSpan.end.iso ?? selectedDaemonTraceSpan.end.knowledge}` : "not emitted"}</dd></div>
                       <div><dt>Identifiers</dt><dd>{selectedDaemonTraceSpan ? `${selectedDaemonTraceSpan.sourceKey} · ${selectedDaemonTraceSpan.sourceId}` : selectedDaemonTraceActivity?.sourceKey ?? "unknown"}</dd></div>
                     </dl>
-                    <p className={styles.traceNotice}>Prompt bodies, tool arguments, and tool outputs are intentionally redacted by the loopback bridge; type, phase, timing, error state, and opaque identifiers remain correlatable.</p>
+                    <p className={styles.traceNotice}>Prompt bodies and credential-filtered tool payloads are available in Output on the authenticated loopback feed. Raw private chain-of-thought remains protected; type, timing, error state, and opaque identifiers stay correlatable here.</p>
                   </section>
                   <section className={styles.detailSection}>
                     <div className={styles.asideLabel}><span>RELATED SPANS</span><em>{selectedDaemonRelatedSpans.length}</em></div>
@@ -1038,7 +1230,7 @@ export function Dashboard() {
         </div>
 
         <div className={styles.inspectorTabs} role="tablist" aria-label="Agent details">
-          {(["overview", "trace", "context"] as const).map((tab) => (
+          {(["overview", "output", "trace", "context"] as const).map((tab) => (
             <button key={tab} role="tab" aria-selected={activeTab === tab} onClick={() => setActiveTab(tab)}>{tab}</button>
           ))}
         </div>
@@ -1085,6 +1277,17 @@ export function Dashboard() {
                 </div>
               </section>
             </>
+          )}
+
+          {activeTab === "output" && (
+            <section className={styles.outputDetail}>
+              <div className={styles.asideLabel}><span>ASSISTANT OUTPUT</span><em>NO LIVE SOURCE</em></div>
+              <div className={styles.outputEmpty}>
+                <i />
+                <b>Output requires daemon telemetry or a saved live project.</b>
+                <span>Select a connected run to inspect its labeled prompt, answer, reasoning-protection, and tool transcript.</span>
+              </div>
+            </section>
           )}
 
           {activeTab === "trace" && (

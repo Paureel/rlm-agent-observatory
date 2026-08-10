@@ -1,28 +1,51 @@
 {
-  "name": "prime-agent-observatory",
-  "version": "0.1.0",
+  "name": "rlm-agent-observatory",
+  "version": "1.0.0",
+  "description": "A standalone, real-time observability and replay interface for deeply recursive Prime Agent runs.",
   "private": true,
+  "license": "MIT",
+  "author": "Aurél Prósz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Paureel/rlm-agent-observatory.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Paureel/rlm-agent-observatory/issues"
+  },
+  "homepage": "https://github.com/Paureel/rlm-agent-observatory#readme",
+  "keywords": [
+    "agent-observability",
+    "prime-agent",
+    "recursive-language-models",
+    "telemetry",
+    "causal-replay"
+  ],
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "vinext dev",
+    "postinstall": "node scripts/setup-prime-agent.mjs",
+    "setup:prime": "node scripts/setup-prime-agent.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "check:boundary": "node scripts/check-upstream-boundary.mjs",
+    "dev": "vinext dev -H 127.0.0.1 -p 3000",
     "build": "vinext build",
-    "start": "vinext start",
+    "start": "node scripts/start-production.mjs",
+    "typecheck": "tsc --noEmit --pretty false",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
+    "test:unit": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/workspace-state.test.ts",
     "telemetry:bridge": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/prime-daemon-bridge.ts",
     "telemetry:test": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/prime-daemon-bridge.test.ts",
     "telemetry:run": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/start-observable-prime-run.ts",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "lint": "eslint app scripts tests *.config.* --max-warnings=0",
+    "release:check": "node scripts/release-check.mjs",
+    "verify": "npm run check:boundary && npm run typecheck && npm run lint && npm run test:unit && npm run telemetry:test && npm test && npm run release:check"
   },
   "dependencies": {
-    "drizzle-orm": "0.45.2",
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.37.1",
     "@eslint/js": "9.39.4",
     "@next/eslint-plugin-next": "16.2.6",
     "@tailwindcss/postcss": "4.2.1",
@@ -31,7 +54,6 @@
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
-    "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react": "7.37.5",
@@ -42,8 +64,7 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",
     "vinext": "1.0.0-beta.2",
-    "vite": "8.0.13",
-    "wrangler": "4.92.0"
+    "vite": "8.0.13"
   },
   "type": "module"
 }

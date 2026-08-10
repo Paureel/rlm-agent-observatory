@@ -1,0 +1,46 @@
+name: Bug report
+description: Report an observability, replay, rendering, or data-integrity defect.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Never paste bridge tokens, credentials, raw private prompts, or saved project files into a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Observatory revision
+      description: Commit SHA or release tag.
+    validations:
+      required: true
+  - type: input
+    id: prime
+    attributes:
+      label: Prime Agent version
+      placeholder: 0.7.1
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Use a synthetic or redacted run.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Doctor output
+      description: Paste `npm run doctor` output. Remove local usernames and paths if present.

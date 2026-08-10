@@ -1,0 +1,8 @@
+.app { min-height: 100vh; background: var(--ink-0); }
+.surface[hidden] { display: none !important; }
+.surface:not([hidden]) { animation: surfaceIn .22s cubic-bezier(.2,.75,.25,1); }
+
+@keyframes surfaceIn {
+  from { opacity: 0; transform: translateY(5px); filter: saturate(.76); }
+  to { opacity: 1; transform: none; filter: none; }
+}

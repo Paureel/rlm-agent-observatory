@@ -545,7 +545,7 @@ export function ExecutionTimeline({
     >
       <header className={styles.header}>
         <div className={styles.titleBlock}>
-          <div className={styles.eyebrow}>PRIME AGENT / RUN ACTIVITY</div>
+          <div className={styles.eyebrow}>SOURCE: PRIME AGENT / RUN ACTIVITY</div>
           <div className={styles.titleRow}>
             <h2 className={styles.title}>Execution timeline</h2>
             <span

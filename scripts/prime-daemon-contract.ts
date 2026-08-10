@@ -1,7 +1,21 @@
 import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+
+import {
+  dashboardStatusHistoryKey,
+  sameDashboardStatusState,
+} from "../app/lib/prime-telemetry.js";
 
 import type { SessionStats } from "../upstream/prime-agent/packages/coding-agent/src/core/session-stats.js";
 import type { ContextTreeNode } from "../upstream/prime-agent/packages/coding-agent/src/core/context-tree.js";
+import {
+  getGlobalHarnessStateDir,
+  getLocalHarnessStateDir,
+  loadHarnessState,
+  mergeHarnessStates,
+  type HarnessEntry,
+  type HarnessRefinementEvent,
+} from "../upstream/prime-agent/packages/coding-agent/src/core/refinement/index.js";
 import type { SessionSummary } from "../upstream/prime-agent/packages/coding-agent/src/modes/daemon/daemon-session-list.js";
 import type {
   AgentConnectionEvent,
@@ -13,6 +27,7 @@ import type {
   DashboardCursor,
   DashboardEnvelope,
   DashboardMessage,
+  DashboardKnowledgeRecord,
   DashboardPayload,
   DashboardSnapshot,
   DashboardStatus,
@@ -71,7 +86,111 @@ function modelProjection(value: unknown): DashboardAgent["model"] {
   };
 }
 
-function rootWorkMode(snapshot: AgentConnectionSnapshot): WorkMode {
+function metadataString(metadata: Record<string, unknown>, key: string, fallback: string): string {
+  return typeof metadata[key] === "string" && metadata[key] ? metadata[key] as string : fallback;
+}
+
+function metadataTags(metadata: Record<string, unknown>, fallback: string[]): string[] {
+  const tags = Array.isArray(metadata.tags)
+    ? metadata.tags.filter((tag): tag is string => typeof tag === "string")
+    : [];
+  return [...new Set([...tags, ...fallback])];
+}
+
+function entryBelongsToRun(entry: HarnessEntry, rootSummary: SessionSummary, observedAt: string): boolean {
+  if (entry.scope === "local") return true;
+  const sourceAgent = typeof entry.metadata.source_agent === "string" ? entry.metadata.source_agent : "";
+  if (rootSummary.sessionName && sourceAgent === rootSummary.sessionName) return true;
+  const runStartedAt = Date.parse(rootSummary.created ?? "");
+  const createdAt = Date.parse(entry.created_at);
+  const observation = Date.parse(observedAt);
+  return Number.isFinite(runStartedAt) && Number.isFinite(createdAt) && Number.isFinite(observation)
+    && createdAt >= runStartedAt - 1_000
+    && createdAt <= observation + 1_000;
+}
+
+function harnessEntryKnowledge(entry: HarnessEntry, rootPublicId: string): DashboardKnowledgeRecord | null {
+  const types = {
+    memory: "Memory",
+    skill: "Skill",
+    prompt: "Prompt Note",
+  } as const;
+  if (entry.kind === "subagent") return null;
+  const type = types[entry.kind];
+  const metadata = entry.metadata;
+  return {
+    id: `harness:${entry.scope ?? "global"}:${entry.kind}:${entry.id}`,
+    type,
+    title: entry.title,
+    sourceAgent: metadataString(metadata, "source_agent", entry.source),
+    sourceRun: metadataString(metadata, "source_run", rootPublicId),
+    trigger: metadataString(metadata, "trigger", "Prime continual harness refinement"),
+    outcome: metadataString(metadata, "outcome", "Persisted in Prime continual harness"),
+    content: entry.content,
+    tags: metadataTags(metadata, [entry.path, entry.scope ?? "global", "prime-harness"]),
+    version: metadataString(metadata, "policy_version", `v${entry.version}`),
+    updatedAt: entry.updated_at,
+  };
+}
+
+function refinementField(event: HarnessRefinementEvent, prefix: string, fallback: string): string {
+  const line = event.changes.find((change) => change.toLowerCase().startsWith(prefix.toLowerCase()));
+  return line?.slice(line.indexOf(":") + 1).trim() || fallback;
+}
+
+function harnessRefinementKnowledge(event: HarnessRefinementEvent, rootPublicId: string): DashboardKnowledgeRecord {
+  return {
+    id: `harness:refinement:${event.id}`,
+    type: "Refinement",
+    title: event.id.replaceAll(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    sourceAgent: refinementField(event, "Source agent:", "Prime continual harness"),
+    sourceRun: refinementField(event, "Source run:", rootPublicId),
+    trigger: event.trigger,
+    outcome: event.outcome,
+    content: [...event.changes, `Evidence: ${event.evidence}`].join("\n"),
+    tags: ["refinement", "prime-harness"],
+    version: refinementField(event, "Current version:", "v1"),
+    updatedAt: event.created_at,
+  };
+}
+
+export function normalizeHarnessKnowledge(
+  rootSummary: SessionSummary,
+  snapshot: AgentConnectionSnapshot,
+  rootPublicId: string,
+  observedAt: string,
+): DashboardKnowledgeRecord[] {
+  const globalState = loadHarnessState(getGlobalHarnessStateDir(), "global");
+  const sessionDir = snapshot.state.sessionDir;
+  const sessionId = snapshot.state.sessionId;
+  const artifactDir = sessionDir && sessionId
+    ? join(dirname(sessionDir), "session-artifacts", sessionId)
+    : undefined;
+  const localHarnessDir = getLocalHarnessStateDir(artifactDir);
+  const localState = localHarnessDir ? loadHarnessState(localHarnessDir, "local") : undefined;
+  const merged = mergeHarnessStates(globalState, localState);
+  const records: DashboardKnowledgeRecord[] = [];
+  for (const entries of Object.values(merged.entries)) {
+    for (const entry of Object.values(entries)) {
+      if (!entryBelongsToRun(entry, rootSummary, observedAt)) continue;
+      const normalized = harnessEntryKnowledge(entry, rootPublicId);
+      if (normalized) records.push(normalized);
+    }
+  }
+  const runStartedAt = Date.parse(rootSummary.created ?? "");
+  for (const refinement of merged.refinements) {
+    const createdAt = Date.parse(refinement.created_at);
+    if (!Number.isFinite(runStartedAt) || !Number.isFinite(createdAt) || createdAt < runStartedAt - 1_000) continue;
+    records.push(harnessRefinementKnowledge(refinement, rootPublicId));
+  }
+  return records.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+}
+
+function rootWorkMode(rootSummary: SessionSummary, snapshot: AgentConnectionSnapshot): WorkMode {
+  // Prime's session roster owns run-level liveness. AgentConnection snapshots
+  // can retain an active tool name after the run has already published its
+  // final answer and gone idle; never let that stale detail resurrect work.
+  if (rootSummary.activity === "idle") return "idle";
   const state = snapshot.state;
   if (state.isCompacting) return "compacting";
   if (state.retryAttempt > 0) return "retrying";
@@ -174,35 +293,134 @@ function normalizeChildren(
   return { agents, statuses, childIdToAgentId };
 }
 
-function normalizeMessages(
+const MAX_OUTPUT_CHARS = 48_000;
+const SECRET_KEY = /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key)/i;
+
+function boundedText(value: string): string {
+  return value.length > MAX_OUTPUT_CHARS
+    ? `${value.slice(0, MAX_OUTPUT_CHARS)}\n\n[TRUNCATED BY LOCAL TELEMETRY VIEW]`
+    : value;
+}
+
+function contentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content || undefined;
+  if (!Array.isArray(content)) return undefined;
+  const text = content
+    .filter((part): part is UnknownRecord => isRecord(part))
+    .map((part) => part.type === "text" && typeof part.text === "string"
+      ? part.text
+      : part.type === "image"
+        ? "[image]"
+        : "")
+    .join("");
+  return text || undefined;
+}
+
+function redactCredentialText(value: string): string {
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/((?:api[_-]?key|access[_-]?key|password|passwd|secret|token)\s*[:=]\s*)[^\s,;]+/gi, "$1[REDACTED]");
+}
+
+function safePayloadText(value: unknown): string {
+  try {
+    const serialized = JSON.stringify(value, (key, nested) => SECRET_KEY.test(key) ? "[REDACTED]" : nested, 2);
+    return boundedText(redactCredentialText(serialized ?? String(value)));
+  } catch {
+    return "[UNSERIALIZABLE TOOL PAYLOAD]";
+  }
+}
+
+function normalizeMessageParts(
   rootPublicId: string,
-  rootAgentId: string,
+  agentId: string,
+  message: unknown,
+  observedAt: string,
+  phase: DashboardMessage["phase"],
+  fallbackIndex = 0,
+): DashboardMessage[] {
+  const record = isRecord(message) ? message : {};
+  const role = record.role;
+  const rawIdentity = typeof record.id === "string"
+    ? record.id
+    : `${String(role)}:${String(record.timestamp ?? fallbackIndex)}`;
+  const at = isoTimestamp(record.timestamp, observedAt);
+  const create = (
+    suffix: string,
+    messageRole: DashboardMessage["role"],
+    contentKind: NonNullable<DashboardMessage["contentKind"]>,
+    text: string,
+    label: string,
+    sensitivity: NonNullable<DashboardMessage["sensitivity"]>,
+  ): DashboardMessage => ({
+    id: opaqueId("message", `${rootPublicId}\0${agentId}\0${rawIdentity}\0${suffix}`),
+    agentId,
+    role: messageRole,
+    at,
+    phase,
+    text: boundedText(text),
+    rawKind: suffix,
+    contentKind,
+    label,
+    sensitivity,
+  });
+
+  if (role === "user") {
+    const text = contentText(record.content);
+    return text ? [create("prompt", "user", "prompt", text, "Prompt", "standard")] : [];
+  }
+  if (role === "toolResult") {
+    const text = contentText(record.content);
+    if (!text) return [];
+    const toolName = typeof record.toolName === "string" ? record.toolName : "tool";
+    return [create("tool-result", "tool", "tool_result", text, toolName, "sensitive")];
+  }
+  if (role === "assistant" && Array.isArray(record.content)) {
+    const entries: DashboardMessage[] = [];
+    const visible = record.content
+      .filter((part): part is UnknownRecord => isRecord(part) && part.type === "text" && typeof part.text === "string")
+      .map((part) => part.text as string)
+      .join("");
+    if (visible) entries.push(create("assistant-output", "assistant", "assistant_output", visible, "Assistant output", "standard"));
+    if (record.content.some((part) => isRecord(part) && part.type === "thinking")) {
+      entries.push(create(
+        "reasoning-protected",
+        "assistant",
+        "reasoning_protected",
+        "Prime emitted a private reasoning block for this turn. Raw chain-of-thought is protected; inspect the visible answer, tool calls, and results for auditable evidence.",
+        "Reasoning",
+        "protected",
+      ));
+    }
+    record.content.forEach((part, index) => {
+      if (!isRecord(part) || part.type !== "toolCall") return;
+      const toolName = typeof part.name === "string" ? part.name : "tool";
+      entries.push(create(
+        `tool-arguments:${String(part.id ?? index)}`,
+        "tool",
+        "tool_arguments",
+        safePayloadText(part.arguments),
+        toolName,
+        "sensitive",
+      ));
+    });
+    return entries;
+  }
+
+  const text = contentText(record.content);
+  return text
+    ? [create("agent-event", role === "custom" ? "agent" : "system", role === "custom" ? "agent_event" : "system", text, String(role ?? "System"), "standard")]
+    : [];
+}
+
+export function normalizeAgentMessages(
+  rootPublicId: string,
+  agentId: string,
   messages: readonly unknown[],
   observedAt: string,
 ): DashboardMessage[] {
-  return messages.map((message, index) => {
-    const record = isRecord(message) ? message : {};
-    const role = record.role;
-    const dashboardRole: DashboardMessage["role"] =
-      role === "user" || role === "assistant"
-        ? role
-        : role === "toolResult"
-          ? "tool"
-          : role === "custom"
-            ? "agent"
-            : "system";
-    const rawIdentity = typeof record.id === "string"
-      ? record.id
-      : `${index}:${String(role)}:${String(record.timestamp)}`;
-    return {
-      id: opaqueId("message", `${rootPublicId}\0${rawIdentity}`),
-      agentId: rootAgentId,
-      role: dashboardRole,
-      at: isoTimestamp(record.timestamp, observedAt),
-      phase: "final",
-      rawKind: typeof role === "string" ? role : "unknown",
-    };
-  });
+  return messages.flatMap((message, index) =>
+    normalizeMessageParts(rootPublicId, agentId, message, observedAt, "final", index));
 }
 
 function normalizeTasks(rootAgentId: string, snapshot: AgentConnectionSnapshot): DashboardTask[] {
@@ -319,23 +537,29 @@ export function normalizeSnapshot(
     lifecycle: rootSummary.lifecycle ?? "unknown",
     model: modelProjection(snapshot.state.model),
   };
+  const isAuthoritativelyIdle = rootSummary.activity === "idle";
+  const activeToolNames = isAuthoritativelyIdle ? [] : snapshot.state.activeToolNames;
   const rootStatus: DashboardStatus = {
     agentId: rootAgentId,
-    mode: rootWorkMode(snapshot),
+    mode: rootWorkMode(rootSummary, snapshot),
     since: observedAt,
-    ...(snapshot.state.activeToolNames[0] ? { toolName: snapshot.state.activeToolNames[0] } : {}),
+    ...(activeToolNames[0] ? { toolName: activeToolNames[0] } : {}),
     evidence: {
       source: "daemon",
       confidence: "exact",
       signals: [
+        `runActivity=${rootSummary.activity}`,
         `streaming=${snapshot.state.isStreaming}`,
         `compacting=${snapshot.state.isCompacting}`,
         `bash=${snapshot.state.isBashRunning}`,
         `activeTools=${snapshot.state.activeToolNames.length}`,
+        ...(isAuthoritativelyIdle && snapshot.state.activeToolNames.length > 0
+          ? ["staleActiveToolsSuppressed=true"]
+          : []),
       ],
     },
   };
-  const tools: DashboardToolRun[] = snapshot.state.activeToolNames.map((name, index) => ({
+  const tools: DashboardToolRun[] = activeToolNames.map((name, index) => ({
     id: opaqueId("tool", `${rootPublicId}\0active\0${name}\0${index}`),
     agentId: rootAgentId,
     name,
@@ -350,27 +574,31 @@ export function normalizeSnapshot(
       rootAgentId,
       agents: [rootAgent, ...children.agents],
       statuses: [rootStatus, ...children.statuses],
-      messages: normalizeMessages(rootPublicId, rootAgentId, snapshot.messages, observedAt),
+      statusHistory: [rootStatus, ...children.statuses],
+      messages: normalizeAgentMessages(
+        rootPublicId,
+        rootAgentId,
+        snapshot.streamingMessage ? [...snapshot.messages, snapshot.streamingMessage] : snapshot.messages,
+        observedAt,
+      ),
       tools,
+      knowledge: normalizeHarnessKnowledge(rootSummary, snapshot, rootPublicId, observedAt),
       tasks: normalizeTasks(rootAgentId, snapshot),
       usage: normalizeUsage(rootPublicId, rootAgentId, children.childIdToAgentId, stats, contextTree),
     },
   };
 }
 
-function messageFromEvent(rootPublicId: string, rootAgentId: string, event: UnknownRecord, observedAt: string): DashboardMessage | undefined {
+function messagesFromEvent(rootPublicId: string, agentId: string, event: UnknownRecord, observedAt: string): DashboardMessage[] {
   const message = isRecord(event.message) ? event.message : undefined;
-  if (!message) return undefined;
-  const role = message.role;
-  const rawIdentity = typeof message.id === "string" ? message.id : `${String(role)}:${String(message.timestamp)}`;
-  return {
-    id: opaqueId("message", `${rootPublicId}\0${rawIdentity}`),
-    agentId: rootAgentId,
-    role: role === "user" || role === "assistant" ? role : role === "toolResult" ? "tool" : "system",
-    at: isoTimestamp(message.timestamp, observedAt),
-    phase: event.type === "message_end" ? "final" : "partial",
-    rawKind: typeof role === "string" ? role : "unknown",
-  };
+  if (!message) return [];
+  return normalizeMessageParts(
+    rootPublicId,
+    agentId,
+    message,
+    observedAt,
+    event.type === "message_end" ? "final" : "partial",
+  );
 }
 
 function semanticToolKind(name: string): DashboardToolRun["semanticKind"] {
@@ -398,8 +626,8 @@ export function normalizeConnectionEvent(
   const sessionEvent = event.event as unknown as UnknownRecord;
   const type = typeof sessionEvent.type === "string" ? sessionEvent.type : "";
   if (type === "message_start" || type === "message_update" || type === "message_end") {
-    const message = messageFromEvent(rootPublicId, rootAgentId, sessionEvent, observedAt);
-    return message ? [{ type: "message.upsert", message }] : [];
+    return messagesFromEvent(rootPublicId, rootAgentId, sessionEvent, observedAt)
+      .map((message) => ({ type: "message.upsert" as const, message }));
   }
   if (type === "tool_execution_start" || type === "tool_execution_update" || type === "tool_execution_end") {
     const rawToolCallId = typeof sessionEvent.toolCallId === "string" ? sessionEvent.toolCallId : "unknown";
@@ -428,7 +656,38 @@ export function normalizeConnectionEvent(
         signals: [`${type}:${name}`],
       },
     };
-    return [{ type: "tool.upsert", tool }, { type: "status.upsert", status }];
+    const payloadMessage: DashboardMessage | null = type === "tool_execution_start" && sessionEvent.args !== undefined
+      ? {
+          id: opaqueId("message", `${rootPublicId}\0${rootAgentId}\0${rawToolCallId}\0tool-arguments`),
+          agentId: rootAgentId,
+          role: "tool",
+          at: observedAt,
+          phase: "final",
+          text: safePayloadText(sessionEvent.args),
+          rawKind: "tool-arguments",
+          contentKind: "tool_arguments",
+          label: name,
+          sensitivity: "sensitive",
+        }
+      : isEnd && sessionEvent.result !== undefined
+        ? {
+            id: opaqueId("message", `${rootPublicId}\0${rootAgentId}\0${rawToolCallId}\0tool-result`),
+            agentId: rootAgentId,
+            role: "tool",
+            at: observedAt,
+            phase: "final",
+            text: safePayloadText(sessionEvent.result),
+            rawKind: "tool-result",
+            contentKind: "tool_result",
+            label: name,
+            sensitivity: "sensitive",
+          }
+        : null;
+    return [
+      ...(payloadMessage ? [{ type: "message.upsert" as const, message: payloadMessage }] : []),
+      { type: "tool.upsert", tool },
+      { type: "status.upsert", status },
+    ];
   }
   const modes: Partial<Record<string, WorkMode>> = {
     compaction_start: "compacting",
@@ -503,18 +762,50 @@ function replaceByKey<T>(items: readonly T[], incoming: T, key: (value: T) => st
   return next;
 }
 
+function upsertToolRun(
+  tools: readonly DashboardToolRun[],
+  incoming: DashboardToolRun,
+): DashboardToolRun[] {
+  const key = `${incoming.agentId}\0${incoming.id}`;
+  const current = tools.find((tool) => `${tool.agentId}\0${tool.id}` === key);
+  const currentIsFinal = current?.phase === "succeeded" || current?.phase === "failed";
+  const incomingIsPartial = incoming.phase === "queued" || incoming.phase === "running";
+  if (currentIsFinal && incomingIsPartial) return tools.slice();
+  const merged = current
+    ? {
+        ...current,
+        ...incoming,
+        startedAt: incoming.startedAt ?? current.startedAt,
+        endedAt: incoming.endedAt ?? current.endedAt,
+      }
+    : incoming;
+  return replaceByKey(tools, merged, (item) => `${item.agentId}\0${item.id}`);
+}
+
 export function applyDashboardPayload(snapshot: DashboardSnapshot, payload: DashboardPayload): DashboardSnapshot {
   switch (payload.type) {
     case "snapshot.replace":
       return payload.snapshot;
     case "agent.upsert":
       return { ...snapshot, agents: replaceByKey(snapshot.agents, payload.agent, (item) => item.id) };
-    case "status.upsert":
-      return { ...snapshot, statuses: replaceByKey(snapshot.statuses, payload.status, (item) => item.agentId) };
+    case "status.upsert": {
+      const current = snapshot.statuses.find((item) => item.agentId === payload.status.agentId);
+      if (sameDashboardStatusState(current, payload.status)) return snapshot;
+      const history = replaceByKey(
+        snapshot.statusHistory ?? snapshot.statuses,
+        payload.status,
+        dashboardStatusHistoryKey,
+      );
+      return {
+        ...snapshot,
+        statuses: replaceByKey(snapshot.statuses, payload.status, (item) => item.agentId),
+        statusHistory: history.length > 50_000 ? history.slice(-50_000) : history,
+      };
+    }
     case "message.upsert":
       return { ...snapshot, messages: replaceByKey(snapshot.messages, payload.message, (item) => `${item.agentId}\0${item.id}`) };
     case "tool.upsert":
-      return { ...snapshot, tools: replaceByKey(snapshot.tools, payload.tool, (item) => `${item.agentId}\0${item.id}`) };
+      return { ...snapshot, tools: upsertToolRun(snapshot.tools, payload.tool) };
     case "task.upsert":
       return { ...snapshot, tasks: replaceByKey(snapshot.tasks, payload.task, (item) => `${item.agentId}\0${item.id}`) };
     case "usage.upsert":
