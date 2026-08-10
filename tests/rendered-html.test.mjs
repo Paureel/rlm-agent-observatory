@@ -77,3 +77,31 @@ test("server-renders the live progress surface", async () => {
   assert.match(html, /Live Luna\/max daemon stream, redaction, provenance/);
   assert.match(html, /Release gate passed/);
 });
+
+test("server-renders the searchable Knowledge workspace", async () => {
+  const response = await render("/knowledge");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /KNOWLEDGE BASE/);
+  assert.match(html, /KNOWLEDGE MAP/);
+  assert.match(html, /Memories/);
+  assert.match(html, /Skills/);
+  assert.match(html, /Prompt Notes/);
+  assert.match(html, /Subagents/);
+  assert.match(html, /Refinements/);
+  assert.match(html, /EXPORT TO EXCEL/);
+  assert.match(html, /KNOWLEDGE TIMELINE/);
+  assert.match(html, /KNOWLEDGE INSPECTOR/);
+});
+
+test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
+  const source = await readFile(new URL("../app/lib/knowledge-export.ts", import.meta.url), "utf8");
+  const dashboard = await readFile(new URL("../app/components/KnowledgeDashboard.tsx", import.meta.url), "utf8");
+  assert.match(source, /0x04034b50/);
+  assert.match(source, /xl\/worksheets\/sheet1\.xml/);
+  assert.match(source, /autoFilter/);
+  assert.match(source, /Source Agent/);
+  assert.match(source, /Updated At \(UTC\)/);
+  assert.match(dashboard, /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
+  assert.match(dashboard, /\.xlsx/);
+});

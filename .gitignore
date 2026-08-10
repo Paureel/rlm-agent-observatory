@@ -40,7 +40,7 @@ yarn-error.log*
 /work/
 
 # local build/audit workspace
-/.codex-dev.log
+/.codex-dev*.log
 /.bridge-*.log
 /upstream/
 *.tsbuildinfo

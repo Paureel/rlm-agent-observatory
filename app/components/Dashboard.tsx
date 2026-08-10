@@ -664,6 +664,7 @@ export function Dashboard() {
       <nav className={styles.rail} aria-label="Dashboard sections">
         <div className={styles.railTop}>
           <button className={styles.railActive} aria-label="Run overview"><span>OV</span></button>
+          <a href="/knowledge" aria-label="Knowledge"><span>KN</span></a>
           <button aria-label="Topology"><span>TP</span></button>
           <button aria-label="Traces"><span>TR</span><i>4</i></button>
           <button aria-label="Logs"><span>LG</span></button>
