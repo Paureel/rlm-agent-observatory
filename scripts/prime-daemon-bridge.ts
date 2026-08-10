@@ -31,9 +31,9 @@ const HOST = "127.0.0.1";
 const ALLOWED_ORIGIN = "http://localhost:3000";
 const EXPECTED_PROTOCOL = 7;
 const EXPECTED_SCHEMA_ID = "protocol-7-schema-14-816309b1cd50";
-const ROSTER_POLL_MS = 2_000;
+const ROSTER_POLL_MS = 5_000;
 const USAGE_POLL_MS = 10_000;
-const MAX_SSE_BUFFER_BYTES = 1_048_576;
+const SSE_HEARTBEAT_MS = 15_000;
 
 interface BridgeOptions {
   port: number;
@@ -45,6 +45,10 @@ interface SseClient {
   response: ServerResponse;
   requestedRoot?: string;
   assignedRoot?: string;
+  backpressured: boolean;
+  needsResync: boolean;
+  lastWriteAt: number;
+  drainHandler?: () => void;
 }
 
 interface ListData {
@@ -333,6 +337,8 @@ class PrimeDaemonBridge {
   hello?: Awaited<ReturnType<DaemonClient["waitForHello"]>>;
   private rosterTimer?: ReturnType<typeof setInterval>;
   private usageTimer?: ReturnType<typeof setInterval>;
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private rosterRefresh?: Promise<void>;
   private unsubscribeRaw?: () => void;
 
   constructor(readonly options: BridgeOptions) {
@@ -360,10 +366,26 @@ class PrimeDaemonBridge {
     }
     this.unsubscribeRaw = this.client.onMessage((message) => this.observeRawMessage(message));
     await this.refreshRoster();
-    this.rosterTimer = setInterval(() => void this.refreshRoster().catch((error) => this.recordError(String(error))), ROSTER_POLL_MS);
+    this.rosterTimer = setInterval(() => this.pollRoster(), ROSTER_POLL_MS);
     this.usageTimer = setInterval(() => {
       for (const attachment of this.attachments.values()) attachment.enqueue(() => attachment.refreshUsage());
     }, USAGE_POLL_MS);
+    this.heartbeatTimer = setInterval(() => this.heartbeatClients(), SSE_HEARTBEAT_MS);
+  }
+
+  private pollRoster(): void {
+    // Prime's list request has a 30-second timeout. `setInterval` previously
+    // started another request every two seconds while one was stalled, which
+    // flooded the daemon with overlapping work. Keep roster discovery
+    // single-flight so a slow daemon cannot amplify its own load.
+    if (this.rosterRefresh) return;
+    const refresh = this.refreshRoster();
+    this.rosterRefresh = refresh;
+    void refresh
+      .catch((error: unknown) => this.recordError(String(error)))
+      .finally(() => {
+        if (this.rosterRefresh === refresh) this.rosterRefresh = undefined;
+      });
   }
 
   private observeRawMessage(message: DaemonOutbound): void {
@@ -431,31 +453,65 @@ class PrimeDaemonBridge {
 
   removeClient(client: SseClient): void {
     this.clients.delete(client);
+    if (client.drainHandler) {
+      client.response.off("drain", client.drainHandler);
+      client.drainHandler = undefined;
+    }
   }
 
   broadcast(attachment: RootAttachment, envelope: DashboardEnvelope): void {
-    const affected: SseClient[] = [];
+    const closed: SseClient[] = [];
     for (const client of this.clients) {
       if (client.assignedRoot !== attachment.publicRootId) continue;
-      if (!this.write(client, envelope)) affected.push(client);
+      if (!this.write(client, envelope)) closed.push(client);
     }
-    if (affected.length > 0 && envelope.payload.type !== "stream.reset") {
-      attachment.emitPayload({ type: "stream.reset", reason: "slow_consumer" });
-      for (const client of affected) client.response.end();
-    }
+    for (const client of closed) this.removeClient(client);
   }
 
   private write(client: SseClient, envelope: DashboardEnvelope): boolean {
     if (client.response.destroyed || client.response.writableEnded) return false;
-    // `response.write()` returning false is normal backpressure: Node has
-    // accepted the bytes and will flush them on `drain`. Treating that signal
-    // as a broken SSE client disconnects healthy browsers whenever an atomic
-    // snapshot crosses the stream high-water mark. Bound the actual queued
-    // bytes instead and let Node apply transport backpressure normally.
-    if (client.response.writableLength > MAX_SSE_BUFFER_BYTES) return false;
+    if (client.backpressured) {
+      // Do not accumulate token-rate deltas behind a slow browser. The current
+      // projection remains authoritative, so one replacement snapshot after
+      // `drain` catches the client up without a cursor gap or reconnect loop.
+      client.needsResync = true;
+      return true;
+    }
     const data = `id: ${envelope.eventId}\ndata: ${JSON.stringify(envelope)}\n\n`;
-    client.response.write(data);
+    this.writeFrame(client, data);
     return true;
+  }
+
+  private writeFrame(client: SseClient, data: string): void {
+    client.lastWriteAt = Date.now();
+    if (client.response.write(data)) return;
+
+    client.backpressured = true;
+    const onDrain = () => {
+      client.drainHandler = undefined;
+      client.backpressured = false;
+      if (!this.clients.has(client) || client.response.destroyed || client.response.writableEnded) return;
+      if (!client.needsResync) return;
+      client.needsResync = false;
+      const attachment = client.assignedRoot
+        ? [...this.attachments.values()].find((item) => item.publicRootId === client.assignedRoot)
+        : undefined;
+      if (attachment) this.write(client, attachment.snapshotEnvelope());
+    };
+    client.drainHandler = onDrain;
+    client.response.once("drain", onDrain);
+  }
+
+  private heartbeatClients(): void {
+    const now = Date.now();
+    for (const client of this.clients) {
+      if (client.response.destroyed || client.response.writableEnded) {
+        this.removeClient(client);
+        continue;
+      }
+      if (client.backpressured || now - client.lastWriteAt < SSE_HEARTBEAT_MS) continue;
+      this.writeFrame(client, `: keepalive ${now}\n\n`);
+    }
   }
 
   health(): unknown {
@@ -496,8 +552,12 @@ class PrimeDaemonBridge {
   async close(): Promise<void> {
     if (this.rosterTimer) clearInterval(this.rosterTimer);
     if (this.usageTimer) clearInterval(this.usageTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.unsubscribeRaw?.();
-    for (const client of this.clients) client.response.end();
+    for (const client of this.clients) {
+      this.removeClient(client);
+      client.response.end();
+    }
     await Promise.allSettled([...this.attachments.values()].map((attachment) => attachment.dispose()));
     this.client.close();
   }
@@ -551,11 +611,14 @@ async function main(): Promise<void> {
       connection: "keep-alive",
       "x-accel-buffering": "no",
     });
-    response.write(": rlm-agent-observatory connected\n\n");
     const client: SseClient = {
       response,
       requestedRoot: url.searchParams.get("root") ?? undefined,
+      backpressured: false,
+      needsResync: false,
+      lastWriteAt: Date.now(),
     };
+    response.write("retry: 1000\n: rlm-agent-observatory connected\n\n");
     bridge.addClient(client);
     request.once("close", () => bridge.removeClient(client));
   });

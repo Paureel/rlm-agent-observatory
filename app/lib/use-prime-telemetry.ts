@@ -457,7 +457,21 @@ export function usePrimeTelemetry(
           next.projectionSource === "daemon" &&
           next.snapshot !== null
         ) {
-          setStatus("live");
+          // Retry limits are consecutive-failure limits, not lifetime limits.
+          // A busy run can legitimately cross transient local transport drops;
+          // once a validated daemon envelope arrives, the connection is healthy
+          // again and must regain its full automatic-recovery budget.
+          reconnects = 0;
+          setConnection((currentConnection) =>
+            currentConnection.status === "live" &&
+            currentConnection.reconnectCount === 0
+              ? currentConnection
+              : {
+                  ...currentConnection,
+                  status: "live",
+                  reconnectCount: 0,
+                },
+          );
         }
       };
 
@@ -564,7 +578,12 @@ export function usePrimeTelemetry(
     status: connection.status,
     connectionStatus: connection.status,
     errors: connection.errors,
-    error: connection.errors.at(-1) ?? null,
+    // Keep recovered transport events in `errors` for diagnostics, but do not
+    // present an old disconnect as the active stream error after resync.
+    error:
+      connection.status === "live"
+        ? null
+        : connection.errors.at(-1) ?? null,
     reconnectCount: connection.reconnectCount,
     isDaemonData: telemetry.projectionSource === "daemon",
     reconnect: requestReconnect,

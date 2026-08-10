@@ -226,6 +226,85 @@ function childStatusEvidence(child: AgentConnectionRlmChildAgentSnapshot): Evide
   };
 }
 
+const ASSIGNMENT_ROLE_NOUN = /\b(?:analyst|architect|auditor|coordinator|curator|developer|engineer|expert|generator|investigator|lead|planner|researcher|reviewer|scientist|searcher|specialist|tester|validator|writer)\b/i;
+const ASSIGNMENT_VERB_OPENING = /^(?:analy[sz]e|audit|build|check|compare|create|determine|evaluate|find|implement|investigate|produce|recover|research|review|search|test|validate|verify)\b/i;
+
+function displayCaseRole(value: string): string {
+  return value.replace(/\b[a-z][a-z]*/g, (word, offset) => {
+    if (offset > 0 && /^(?:a|an|and|for|in|of|or|the|to)$/.test(word)) return word;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  });
+}
+
+function safeRoleCandidate(value: string): string | undefined {
+  let candidate = value
+    .replace(/[`*_#]/g, "")
+    .replace(/^(?:a|an|the)\s+/i, "")
+    .replace(/^(?:(?:non[- ]?terminal|terminal)\s+)+/i, "")
+    .replace(/\s+(?:agent|child)$/i, "")
+    .replace(/[^-A-Za-z0-9\s/&+]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!candidate || ASSIGNMENT_VERB_OPENING.test(candidate) || !ASSIGNMENT_ROLE_NOUN.test(candidate)) {
+    return undefined;
+  }
+  candidate = displayCaseRole(candidate);
+  if (candidate.length > 60) {
+    const boundary = candidate.lastIndexOf(" ", 57);
+    candidate = `${candidate.slice(0, boundary > 24 ? boundary : 57).trimEnd()}...`;
+  }
+  return candidate;
+}
+
+/**
+ * Produce a compact role label from an observable child assignment without
+ * forwarding Prime's raw `child.label` (which is the full prompt).
+ */
+export function deriveAgentNameFromAssignment(assignment: string): string | undefined {
+  const compact = assignment.replace(/\s+/g, " ").trim();
+  if (!compact) return undefined;
+
+  const explicitPatterns = [
+    /^You are (?:Branch [A-Z0-9-]+\s*\/\s*)?Agent\s+\d+[A-Za-z]?,\s*(.+?)(?=\s+in\s+Branch|\s+\(|\.|$)/i,
+    /^Agent\s+\d+[A-Za-z]?:\s*(.+?)(?=\s+in\s+Branch|\s+\(|\.|$)/i,
+  ];
+  for (const pattern of explicitPatterns) {
+    const explicit = compact.match(pattern)?.[1];
+    if (!explicit) continue;
+    const role = safeRoleCandidate(explicit);
+    if (role) return role;
+  }
+
+  const keywordRoles: ReadonlyArray<readonly [RegExp, string]> = [
+    [/mechanistic[- ]evidence|mechanistic evidence chains/i, "Mechanistic Evidence Analyst"],
+    [/prior[- ]art/i, "Prior-Art Analyst"],
+    [/factorial.{0,24}citation|citation.{0,24}factorial/i, "Factorial & Citation Auditor"],
+    [/pathway[- ]oriented|pathway.{0,24}(?:search|evidence)/i, "Pathway Evidence Searcher"],
+    [/pharmacolog(?:ical|y).{0,32}interaction/i, "Pharmacological Interaction Specialist"],
+    [/genetic interaction recovery/i, "Genetic Interaction Recovery Specialist"],
+    [/(?:three[- ]factor|higher[- ]order).{0,40}genetic interaction/i, "Higher-Order Genetic Searcher"],
+    [/novel synthetic[- ]lethal/i, "Novel Synthetic-Lethality Researcher"],
+    [/mechanistic hypothesis/i, "Mechanistic Hypothesis Generator"],
+    [/independent reproduction.{0,32}(?:audit|adversarial)/i, "Independent Reproduction Auditor"],
+    [/adversarial.{0,20}audit|audit novelty/i, "Adversarial Novelty Auditor"],
+  ];
+  return keywordRoles.find(([pattern]) => pattern.test(compact))?.[1];
+}
+
+function uniqueAgentLabel(
+  preferred: string,
+  used: ReadonlySet<string>,
+): string {
+  if (!used.has(preferred)) return preferred;
+  let suffix = 2;
+  while (used.has(`${preferred} · ${suffix}`)) suffix += 1;
+  return `${preferred} · ${suffix}`;
+}
+
+function isGenericSubagentLabel(value: string | undefined): boolean {
+  return !value || /^(?:Subagent\s+\d+|child agent)$/i.test(value);
+}
+
 interface ChildProjection {
   agents: DashboardAgent[];
   statuses: DashboardStatus[];
@@ -258,6 +337,7 @@ function normalizeChildren(
 
   const agents: DashboardAgent[] = [];
   const statuses: DashboardStatus[] = [];
+  const usedLabels = new Set<string>();
   children.forEach((child, index) => {
     const id = childIdToAgentId.get(child.id)!;
     const depth = depthOf(child);
@@ -270,6 +350,9 @@ function normalizeChildren(
       : modelParts[0]
         ? { id: modelParts[0], selector: child.model }
         : undefined;
+    const preferredLabel = deriveAgentNameFromAssignment(child.label) ?? `Subagent ${index + 1}`;
+    const label = uniqueAgentLabel(preferredLabel, usedLabels);
+    usedLabels.add(label);
     agents.push({
       id,
       activeSessionId: child.activeSessionId ? opaqueId("active", child.activeSessionId) : undefined,
@@ -277,7 +360,7 @@ function normalizeChildren(
       parentAgentId,
       depth,
       kind: "subagent",
-      label: `Subagent ${index + 1}`,
+      label,
       lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
       childStatus: child.status,
       model,
@@ -731,6 +814,17 @@ export function normalizeRlmChildUpdate(
     : modelParts[0]
       ? { id: modelParts[0], selector: child.model }
       : undefined;
+  const fallbackLabel = `Subagent ${projection.agents.filter((item) => item.kind === "subagent").length + 1}`;
+  const derivedLabel = deriveAgentNameFromAssignment(child.label);
+  const preferredLabel = derivedLabel ?? existing?.label ?? fallbackLabel;
+  const otherLabels = new Set(
+    projection.agents
+      .filter((item) => item.id !== id)
+      .map((item) => item.label),
+  );
+  const label = existing && !isGenericSubagentLabel(existing.label) && derivedLabel === undefined
+    ? existing.label
+    : uniqueAgentLabel(preferredLabel, otherLabels);
   const agent: DashboardAgent = {
     id,
     activeSessionId: child.activeSessionId ? opaqueId("active", child.activeSessionId) : existing?.activeSessionId,
@@ -738,7 +832,7 @@ export function normalizeRlmChildUpdate(
     parentAgentId,
     depth: parent ? parent.depth + 1 : existing?.depth ?? 1,
     kind: "subagent",
-    label: existing?.label ?? `Subagent ${projection.agents.filter((item) => item.kind === "subagent").length + 1}`,
+    label,
     lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
     childStatus: child.status,
     model: model ?? existing?.model,

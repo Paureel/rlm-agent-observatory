@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   applyDashboardPayload,
+  deriveAgentNameFromAssignment,
   makeEnvelope,
   mergeCursorWithoutRegression,
   normalizeConnectionEvent,
@@ -81,10 +82,43 @@ test("snapshot exposes prompts while keeping daemon identities and goal internal
   assert.equal(normalized.snapshot.messages[0].contentKind, "prompt");
   assert.equal(normalized.snapshot.messages[0].text, "SECRET PROMPT");
   assert.equal(normalized.snapshot.messages[0].sensitivity, "standard");
+  assert.equal(normalized.snapshot.agents[1]?.label, "Subagent 1");
   const serialized = JSON.stringify(normalized);
   for (const secret of ["C:/secret", "session-secret", "active-root", "active-child-secret", "child-secret-id", "SECRET CHILD PROMPT", "SECRET GOAL"]) {
     assert.equal(serialized.includes(secret), false, `leaked ${secret}`);
   }
+});
+
+test("subagents receive concise assignment-derived roles without exposing full prompts", () => {
+  assert.equal(
+    deriveAgentNameFromAssignment(
+      "You are Branch A / Agent 2, Gold-Standard Recovery Coordinator (Depth 1). "
+      + "Immediately spawn two children and inspect PRIVATE PROJECT DETAILS.",
+    ),
+    "Gold-Standard Recovery Coordinator",
+  );
+  assert.equal(
+    deriveAgentNameFromAssignment(
+      "You are Agent 13, a terminal adversarial prior-art analyst. "
+      + "Search the confidential candidate list and return exact evidence.",
+    ),
+    "Adversarial Prior-Art Analyst",
+  );
+  assert.equal(
+    deriveAgentNameFromAssignment(
+      "Agent 11: Search primary literature for verified three-factor genetic interactions, "
+      + "excluding ordinary pairwise synthetic lethality.",
+    ),
+    "Higher-Order Genetic Searcher",
+  );
+  assert.equal(deriveAgentNameFromAssignment("SECRET CHILD PROMPT"), undefined);
+
+  const { summary, snapshot } = fixture();
+  snapshot.children![0].label = "Agent 5: Genetic Interaction Recovery Specialist. PRIVATE TASK BODY";
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const serialized = JSON.stringify(normalized);
+  assert.equal(normalized.snapshot.agents[1]?.label, "Genetic Interaction Recovery Specialist");
+  assert.equal(serialized.includes("PRIVATE TASK BODY"), false);
 });
 
 test("tool events expose labeled input/output while preserving opaque call identity", () => {
@@ -351,9 +385,16 @@ test("rlm child updates are bounded upserts, not replacement snapshots", () => {
     normalized.rootPublicId,
     normalized.snapshot.rootAgentId,
     normalized.snapshot,
-    { ...child, status: "done", activity: undefined },
+    {
+      ...child,
+      label: "You are Agent 4, terminal Verification Specialist. PRIVATE ASSIGNMENT BODY",
+      status: "done",
+      activity: undefined,
+    },
     "2026-08-09T20:02:00.000Z",
   );
   assert.deepEqual(payloads.map((payload) => payload.type), ["agent.upsert", "status.upsert"]);
   assert.equal(payloads.some((payload) => payload.type === "snapshot.replace"), false);
+  assert.equal(payloads[0]?.type === "agent.upsert" ? payloads[0].agent.label : undefined, "Verification Specialist");
+  assert.equal(JSON.stringify(payloads).includes("PRIVATE ASSIGNMENT BODY"), false);
 });
