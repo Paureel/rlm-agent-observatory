@@ -1,5 +1,13 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1786349324492,
+      "tag": "0000_material_mulholland_black",
+      "breakpoints": true
+    }
+  ]
 }

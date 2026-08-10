@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 
 import { createKnowledgeWorkbook } from "../lib/knowledge-export";
+import { WORKSPACE_STATE_SCHEMA, type KnowledgeWorkspaceState, type LoadedWorkspaceState } from "../lib/workspace-state";
 import styles from "./KnowledgeDashboard.module.css";
+import WorkspaceStateVault from "./WorkspaceStateVault";
 
 type KnowledgeType = "Memory" | "Skill" | "Prompt Note" | "Subagent" | "Refinement";
 
@@ -238,27 +240,46 @@ const timeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+function isKnowledgeItem(value: unknown): value is KnowledgeItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string"
+    && typeOrder.includes(item.type as KnowledgeType)
+    && typeof item.title === "string"
+    && typeof item.sourceAgent === "string"
+    && typeof item.sourceRun === "string"
+    && typeof item.trigger === "string"
+    && typeof item.outcome === "string"
+    && typeof item.content === "string"
+    && Array.isArray(item.tags)
+    && item.tags.every((tag) => typeof tag === "string")
+    && typeof item.version === "string"
+    && typeof item.updatedAt === "string";
+}
+
 export function KnowledgeDashboard() {
+  const [records, setRecords] = useState<KnowledgeItem[]>(knowledgeItems);
   const [activeType, setActiveType] = useState<KnowledgeType | "All">("All");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(knowledgeItems[0].id);
   const [sortNewest, setSortNewest] = useState(true);
   const [exported, setExported] = useState(false);
+  const [loadedStateName, setLoadedStateName] = useState<string | null>(null);
   const [columnWidths, setColumnWidths] = useState({ type: 116, title: 250, source: 178 });
   const resizeState = useRef<{ key: keyof typeof columnWidths; pointerId: number; startX: number; startWidth: number; minimum: number; maximum: number } | null>(null);
 
-  const counts = useMemo(() => Object.fromEntries(typeOrder.map((type) => [type, knowledgeItems.filter((item) => item.type === type).length])) as Record<KnowledgeType, number>, []);
+  const counts = useMemo(() => Object.fromEntries(typeOrder.map((type) => [type, records.filter((item) => item.type === type).length])) as Record<KnowledgeType, number>, [records]);
   const filteredItems = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return knowledgeItems
+    return records
       .filter((item) => activeType === "All" || item.type === activeType)
       .filter((item) => !term || [item.title, item.sourceAgent, item.sourceRun, item.trigger, item.outcome, item.content, item.tags.join(" ")].join(" ").toLowerCase().includes(term))
       .sort((left, right) => (sortNewest ? -1 : 1) * left.updatedAt.localeCompare(right.updatedAt));
-  }, [activeType, query, sortNewest]);
-  const selected = filteredItems.find((item) => item.id === selectedId) ?? filteredItems[0] ?? knowledgeItems[0];
+  }, [activeType, query, records, sortNewest]);
+  const selected = filteredItems.find((item) => item.id === selectedId) ?? filteredItems[0] ?? records[0] ?? knowledgeItems[0];
 
   const exportAll = () => {
-    const workbook = createKnowledgeWorkbook(knowledgeItems);
+    const workbook = createKnowledgeWorkbook(records);
     const blob = new Blob([workbook], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -274,7 +295,7 @@ export function KnowledgeDashboard() {
 
   const selectType = (type: KnowledgeType | "All") => {
     setActiveType(type);
-    const first = type === "All" ? knowledgeItems[0] : knowledgeItems.find((item) => item.type === type);
+    const first = type === "All" ? records[0] : records.find((item) => item.type === type);
     if (first) setSelectedId(first.id);
   };
 
@@ -308,6 +329,29 @@ export function KnowledgeDashboard() {
     "--source-column": `${columnWidths.source}px`,
   } as CSSProperties;
 
+  const createWorkspaceState = (): KnowledgeWorkspaceState => ({
+    schema: WORKSPACE_STATE_SCHEMA,
+    kind: "knowledge",
+    capturedAt: new Date().toISOString(),
+    source: { mode: "knowledge" },
+    items: records,
+    ui: { selectedId, activeType, query, sortNewest, columnWidths },
+  });
+
+  const loadWorkspaceState = (state: LoadedWorkspaceState) => {
+    if (state.payload.kind !== "knowledge") return;
+    const restoredItems = state.payload.items.filter(isKnowledgeItem);
+    if (restoredItems.length === 0) return;
+    const restoredType = state.payload.ui.activeType;
+    setRecords(restoredItems);
+    setSelectedId(state.payload.ui.selectedId);
+    setActiveType(restoredType === "All" || typeOrder.includes(restoredType as KnowledgeType) ? restoredType as KnowledgeType | "All" : "All");
+    setQuery(state.payload.ui.query);
+    setSortNewest(state.payload.ui.sortNewest);
+    setColumnWidths(state.payload.ui.columnWidths);
+    setLoadedStateName(state.name);
+  };
+
   return (
     <div className={styles.shell}>
       <header className={styles.topbar}>
@@ -317,12 +361,13 @@ export function KnowledgeDashboard() {
           <b>PRIME</b><span>/ OBSERVE</span>
         </Link>
         <div className={styles.metrics} aria-label="Knowledge counts">
-          <div><b>{knowledgeItems.length}</b><span>TOTAL</span></div>
+          <div><b>{records.length}</b><span>TOTAL</span></div>
           {typeOrder.map((type) => <div key={type}><b>{counts[type]}</b><span>{typeMeta[type].short}</span></div>)}
         </div>
-        <button className={styles.exportButton} onClick={exportAll} aria-live="polite">
-          <span>XLSX</span>{exported ? "EXPORTED" : "EXPORT TO EXCEL"}
-        </button>
+        <div className={styles.knowledgeActions}>
+          <WorkspaceStateVault kind="knowledge" createState={createWorkspaceState} onLoad={loadWorkspaceState} triggerClassName={styles.stateButton} />
+          <button className={styles.exportButton} onClick={exportAll} aria-live="polite"><span>XLSX</span>{exported ? "EXPORTED" : "EXPORT TO EXCEL"}</button>
+        </div>
       </header>
 
       <nav className={styles.rail} aria-label="Dashboard sections">
@@ -335,15 +380,12 @@ export function KnowledgeDashboard() {
       <main className={styles.main}>
         <section className={styles.heroHeader}>
           <div><p>PRIME AGENT / DURABLE STATE</p><h1>Knowledge</h1><span>What the workspace learned, where it came from, and what changed.</span></div>
-          <div className={styles.syncState}><i /><span>INDEX LIVE</span><b>15 records · just now</b></div>
+          <div className={styles.syncState}><i /><span>{loadedStateName ? "STATE RESTORED" : "INDEX LIVE"}</span><b>{loadedStateName ?? `${records.length} records · just now`}</b></div>
         </section>
 
         <section className={styles.graphPanel} aria-label="Circular learned knowledge visualization">
           <div className={styles.panelLabel}><span>01</span><b>KNOWLEDGE MAP</b><em>5 durable classes · linked lineage</em></div>
           <div className={styles.graph}>
-            <div className={`${styles.depthRing} ${styles.depthOne}`}><span>L1</span></div>
-            <div className={`${styles.depthRing} ${styles.depthTwo}`}><span>L2</span></div>
-            <div className={`${styles.depthRing} ${styles.depthThree}`}><span>L3</span></div>
             <svg className={styles.connections} aria-hidden="true" preserveAspectRatio="none">
               <line className={styles.lineMemory} x1="50%" y1="46%" x2="20%" y2="25%" />
               <line className={styles.lineSkill} x1="50%" y1="46%" x2="80%" y2="25%" />
@@ -354,7 +396,7 @@ export function KnowledgeDashboard() {
             <button className={styles.centerNode} onClick={() => selectType("All")} aria-pressed={activeType === "All"}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/brand/prime-butterfly.svg" alt="" />
-              <b>LEARNED<br />KNOWLEDGE</b><span>{knowledgeItems.length} items</span>
+              <b>LEARNED<br />KNOWLEDGE</b><span>{records.length} items</span>
             </button>
             {typeOrder.map((type) => (
               <button
@@ -372,7 +414,7 @@ export function KnowledgeDashboard() {
         <section className={styles.registryPanel}>
           <div className={styles.registryControls}>
             <div className={styles.filters} aria-label="Knowledge type filters">
-              <button className={activeType === "All" ? styles.filterActive : ""} onClick={() => selectType("All")}>ALL <span>{knowledgeItems.length}</span></button>
+              <button className={activeType === "All" ? styles.filterActive : ""} onClick={() => selectType("All")}>ALL <span>{records.length}</span></button>
               {typeOrder.map((type) => <button key={type} className={activeType === type ? styles.filterActive : ""} onClick={() => selectType(type)}>{typeMeta[type].plural.toUpperCase()} <span>{counts[type]}</span></button>)}
             </div>
             <label className={styles.search}><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, source, trigger, tag…" aria-label="Search knowledge" /><kbd>⌘ K</kbd></label>
@@ -404,13 +446,13 @@ export function KnowledgeDashboard() {
             </table>
             {filteredItems.length === 0 && <div className={styles.emptyState}><b>NO MATCHING KNOWLEDGE</b><span>Change the filter or search phrase.</span></div>}
           </div>
-          <footer><span>Showing {filteredItems.length} of {knowledgeItems.length} items</span><span>Local durable index · UTC</span></footer>
+          <footer><span>Showing {filteredItems.length} of {records.length} items</span><span>Durable state vault · UTC</span></footer>
         </section>
 
         <section className={styles.timelinePanel} aria-label="Knowledge timeline">
           <div className={styles.timelineHeader}><div><span>02</span><b>KNOWLEDGE TIMELINE</b><em><i /> LIVE</em></div><button onClick={() => selectType("All")}>VIEW ALL EVENTS →</button></div>
           <div className={styles.timeline}>
-            {knowledgeItems.slice(0, 6).map((item, index) => (
+            {records.slice(0, 6).map((item, index) => (
               <button key={item.id} onClick={() => { setActiveType("All"); setSelectedId(item.id); }} className={item.id === selected.id ? styles.timelineSelected : ""}>
                 <span className={`${styles.timelineOrb} ${styles[typeMeta[item.type].className]}`}>{typeMeta[item.type].glyph}</span>
                 <div><time>{timeFormatter.format(new Date(item.updatedAt))}</time><b>{item.type} {index === 0 ? "updated" : "recorded"}</b><small>{item.title}</small></div>

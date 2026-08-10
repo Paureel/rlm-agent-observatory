@@ -151,6 +151,7 @@
 .runButtons button { height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); background: #0b0f11; color: #778087; font: 9px var(--font-mono); letter-spacing: .05em; }
 .runButtons button:hover { border-color: #4e595f; color: white; }
 .stopButton { color: #d7dddf !important; }
+.stateVaultButton { border-color: rgba(212,255,55,.42) !important; color: var(--lime) !important; }
 
 .telemetryRibbon {
   min-height: 30px;
@@ -194,6 +195,16 @@
 .causalBar button { align-self: stretch; min-width: 48px; padding: 0 10px; border: 0; border-left: 1px solid rgba(212,255,55,.18); background: transparent; color: #909a91; font: 8px var(--font-mono); }
 .causalBar button:hover { color: white; background: rgba(212,255,55,.06); }
 .causalBar .returnLive { min-width: 92px; color: var(--lime); letter-spacing: .06em; }
+
+.savedStateBar { min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-left: 12px; border: 1px solid rgba(156,124,255,.34); background: linear-gradient(90deg, rgba(156,124,255,.1), rgba(156,124,255,.025) 52%, transparent); font-family: var(--font-mono); }
+.savedStateBar > div { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.savedStateBar i { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--violet); box-shadow: 0 0 10px var(--violet); }
+.savedStateBar b { color: #c5b5ff; font-size: 8px; letter-spacing: .1em; }
+.savedStateBar span { color: #d7d0f4; font-size: 9px; }
+.savedStateBar time,
+.savedStateBar em { overflow: hidden; color: #69737a; font: normal 7px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.savedStateBar > button { align-self: stretch; flex: 0 0 auto; padding: 0 13px; border: 0; border-left: 1px solid rgba(156,124,255,.28); background: rgba(156,124,255,.04); color: #c5b5ff; font: 7px var(--font-mono); letter-spacing: .06em; }
+.savedStateBar > button:hover { background: rgba(156,124,255,.1); color: white; }
 
 .topologyPanel,
 .timelinePanel,

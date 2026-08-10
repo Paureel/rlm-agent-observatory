@@ -18,6 +18,8 @@ import {
   type AgentRunStatus,
 } from "../lib/demo-data";
 import { usePrimeTelemetry } from "../lib/use-prime-telemetry";
+import { createPrimeTelemetryState } from "../lib/prime-telemetry";
+import { WORKSPACE_STATE_SCHEMA, type LoadedWorkspaceState, type RunWorkspaceState } from "../lib/workspace-state";
 import {
   projectPrimeTelemetryState,
   type TelemetryActivityEvent,
@@ -25,6 +27,7 @@ import {
   type TelemetryTimelineSpan,
   type TelemetryUsageObservation,
 } from "../lib/telemetry-projection";
+import WorkspaceStateVault from "./WorkspaceStateVault";
 
 const statusLabel = {
   working: "Working",
@@ -170,6 +173,7 @@ const traceOperationByKind: Record<ActivityKind, string> = {
 };
 
 const terminalModes = new Set(["completed", "closed"]);
+const emptyTelemetryState = createPrimeTelemetryState();
 const subscribeToLocation = () => () => undefined;
 const getBrowserSearch = () => window.location.search;
 const getServerSearch = () => "";
@@ -293,6 +297,19 @@ function activityDetail(event: TelemetryActivityEvent) {
   return event.outputSummary ?? event.argumentSummary ?? event.semanticKind;
 }
 
+function safeTelemetryLocator(value: string | null) {
+  if (!value) return null;
+  try {
+    const url = new URL(value, window.location.href);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/token|secret|key|auth|credential/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function traceInputSummary(event: TelemetryActivityEvent | null) {
   if (!event) return "not emitted";
   if (event.kind === "status_since") return event.toolCallId ? `linked tool ${event.toolCallId}` : "state transition · no input payload";
@@ -336,6 +353,7 @@ export function Dashboard() {
   const [investigationTime, setInvestigationTime] = useState<number | null>(null);
   const [investigationLabel, setInvestigationLabel] = useState<string | null>(null);
   const [investigationEventId, setInvestigationEventId] = useState<string | null>(null);
+  const [loadedWorkspaceState, setLoadedWorkspaceState] = useState<LoadedWorkspaceState | null>(null);
   const locationSearch = useSyncExternalStore(
     subscribeToLocation,
     getBrowserSearch,
@@ -350,11 +368,14 @@ export function Dashboard() {
     url: telemetryUrl,
     enabled: telemetryUrl !== null,
   });
+  const loadedRunState = loadedWorkspaceState?.payload.kind === "run" ? loadedWorkspaceState.payload : null;
+  const isSavedReplay = loadedRunState !== null;
+  const effectiveTelemetryState = loadedRunState ? loadedRunState.telemetryState ?? emptyTelemetryState : telemetry.state;
   const telemetryProjection = useMemo(
-    () => projectPrimeTelemetryState(telemetry.state),
-    [telemetry.state],
+    () => projectPrimeTelemetryState(effectiveTelemetryState),
+    [effectiveTelemetryState],
   );
-  const hasDaemonProjection = telemetry.isDaemonData && telemetryProjection !== null;
+  const hasDaemonProjection = telemetryProjection !== null && (isSavedReplay ? loadedRunState?.telemetryState?.snapshot != null : telemetry.isDaemonData);
   const daemonNodes = useMemo(
     () => telemetryProjection?.agentNodes ?? [],
     [telemetryProjection],
@@ -437,7 +458,10 @@ export function Dashboard() {
   const daemonRoot = daemonNodes.find((node) => node.id === daemonRootId) ?? daemonNodes[0];
   const daemonRootUsage = daemonRoot ? selectUsage(daemonRoot) : null;
   const daemonTokenTotal = usageTokens(daemonRootUsage);
-  const sourceBadge = !telemetryUrl
+  const telemetryStatusLabel = isSavedReplay ? "SAVED REPLAY" : telemetry.status.toUpperCase();
+  const sourceBadge = isSavedReplay
+    ? `SAVED · ${(loadedWorkspaceState?.name ?? "CHECKPOINT").toUpperCase()}`
+    : !telemetryUrl
     ? "SIMULATED FEED"
     : hasDaemonProjection
       ? telemetry.status === "live" ? "DAEMON LIVE" : `DAEMON ${telemetry.status.toUpperCase()}`
@@ -473,7 +497,7 @@ export function Dashboard() {
     (investigationTime === null || selectedDaemonHistoricalEvidenceKeys.has(record.key)),
   ) ?? [];
   const selectedDaemonTasks = investigationTime === null
-    ? telemetry.state.snapshot?.tasks.filter((task) => task.agentId === selectedDaemonNode?.id) ?? []
+    ? effectiveTelemetryState.snapshot?.tasks.filter((task) => task.agentId === selectedDaemonNode?.id) ?? []
     : [];
   const timelineNow = runStartedAt + elapsed * 1000;
   const activeTimelineNow = hasDaemonProjection ? daemonNow : timelineNow;
@@ -621,6 +645,38 @@ export function Dashboard() {
     ? ""
     : utcTimeFormatter.format(new Date(investigationTime));
 
+  const createWorkspaceState = (): RunWorkspaceState => ({
+    schema: WORKSPACE_STATE_SCHEMA,
+    kind: "run",
+    capturedAt: new Date().toISOString(),
+    source: {
+      mode: isSavedReplay ? "saved" : hasDaemonProjection ? "daemon" : "simulated",
+      telemetryUrl: safeTelemetryLocator(telemetryUrl),
+      rootSessionId: effectiveTelemetryState.rootSessionId ?? null,
+      observedAt: effectiveTelemetryState.lastObservedAt ?? null,
+    },
+    telemetryState: hasDaemonProjection ? effectiveTelemetryState : null,
+    ui: { selectedId, live, query, activeTab, investigationTime, investigationLabel, investigationEventId },
+  });
+
+  const loadWorkspaceState = (state: LoadedWorkspaceState) => {
+    if (state.payload.kind !== "run") return;
+    const restored = state.payload.ui;
+    setLoadedWorkspaceState(state);
+    setSelectedId(restored.selectedId);
+    setLive(false);
+    setQuery(restored.query);
+    setActiveTab(restored.activeTab);
+    setInvestigationTime(restored.investigationTime);
+    setInvestigationLabel(restored.investigationLabel);
+    setInvestigationEventId(restored.investigationEventId);
+  };
+
+  const resumeLiveStream = () => {
+    setLoadedWorkspaceState(null);
+    returnLive();
+  };
+
   return (
     <div className={styles.appShell}>
       <header className={styles.topbar}>
@@ -632,9 +688,9 @@ export function Dashboard() {
         </div>
         <div className={styles.runCrumb}>
           <span className={styles.liveDot} />
-          <b>{hasDaemonProjection ? telemetry.state.rootSessionId ?? "unknown session" : "run_01K2F8B91"}</b>
+          <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "run_01K2F8B91"}</b>
           <span>{hasDaemonProjection ? daemonRoot?.label ?? "Prime Agent run" : "protocol-observability"}</span>
-          <em className={`${styles.sourceBadge} ${hasDaemonProjection ? styles.sourceBadgeDaemon : telemetryUrl ? styles.sourceBadgeFallback : ""}`}>{sourceBadge}</em>
+          <em className={`${styles.sourceBadge} ${hasDaemonProjection || isSavedReplay ? styles.sourceBadgeDaemon : telemetryUrl ? styles.sourceBadgeFallback : ""}`}>{sourceBadge}</em>
           <kbd>⌄</kbd>
         </div>
         <div className={styles.topMetrics}>
@@ -652,11 +708,11 @@ export function Dashboard() {
           <button aria-label="Open alerts" className={styles.alertButton}>{hasDaemonProjection ? daemonViewSignalCount : 2}</button>
           <button
             className={styles.liveToggle}
-            aria-pressed={hasDaemonProjection ? true : live}
+            aria-pressed={hasDaemonProjection ? !isSavedReplay : live}
             disabled={hasDaemonProjection}
             onClick={() => live ? investigateAt(activeTimelineNow, "Stream paused") : returnLive()}
           >
-            <i />{hasDaemonProjection ? "STREAM" : live ? "LIVE" : "PAUSED"}
+            <i />{isSavedReplay ? "REPLAY" : hasDaemonProjection ? "STREAM" : live ? "LIVE" : "PAUSED"}
           </button>
         </div>
       </header>
@@ -680,19 +736,26 @@ export function Dashboard() {
             <p>{hasDaemonProjection ? "not emitted by daemon" : <><b>2</b> signals need attention</>}</p>
           </div>
           <div className={styles.runButtons}>
-            <button>⋯</button>
+            <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} triggerClassName={styles.stateVaultButton} />
             <button className={styles.stopButton} disabled={hasDaemonProjection}>{hasDaemonProjection ? "READ ONLY" : "■ STOP RUN"}</button>
           </div>
         </section>
 
-        {telemetryUrl && (
+        {(telemetryUrl || isSavedReplay) && (
           <section className={styles.telemetryRibbon} aria-label="Prime daemon telemetry provenance">
-            <span><i className={hasDaemonProjection ? styles.telemetryOk : styles.telemetryPending} />{telemetry.status.toUpperCase()}</span>
+            <span><i className={hasDaemonProjection ? styles.telemetryOk : styles.telemetryPending} />{telemetryStatusLabel}</span>
             <span>SOURCE <b>{hasDaemonProjection ? telemetryProjection.metadata.source : "simulated fallback"}</b></span>
             <span>CURSOR <b>{telemetryProjection?.metadata.cursor ? `${telemetryProjection.metadata.cursor.generation}:${telemetryProjection.metadata.cursor.sequence}` : "unknown"}</b></span>
-            <span>EVENT ID <b>{telemetry.state.lastEventId ?? "unknown"}</b></span>
+            <span>EVENT ID <b>{effectiveTelemetryState.lastEventId ?? "unknown"}</b></span>
             <span>OBSERVED <b>{telemetryProjection?.metadata.observedAt.iso ?? "unknown"}</b></span>
-            {telemetry.error && <span className={styles.telemetryError}>{telemetry.error.message}</span>}
+            {!isSavedReplay && telemetry.error && <span className={styles.telemetryError}>{telemetry.error.message}</span>}
+          </section>
+        )}
+
+        {isSavedReplay && (
+          <section className={styles.savedStateBar} aria-label="Saved workspace state">
+            <div><i /><b>SAVED STATE</b><span>{loadedWorkspaceState?.name ?? "Checkpoint"}</span><time>{loadedWorkspaceState ? new Date(loadedWorkspaceState.createdAt).toLocaleString() : ""}</time><em>immutable replay · agent execution unchanged</em></div>
+            <button onClick={resumeLiveStream}>{telemetryUrl ? "RETURN TO LIVE STREAM" : "RETURN TO CURRENT VIEW"}</button>
           </section>
         )}
 
@@ -738,7 +801,7 @@ export function Dashboard() {
             agents={hasDaemonProjection ? daemonTimelineAgents : timelineAgents}
             events={hasDaemonProjection ? daemonTimelineEvents : timelineEvents}
             now={hasDaemonProjection ? daemonNow : timelineNow}
-            live={live && (!hasDaemonProjection || telemetry.status === "live")}
+            live={!isSavedReplay && live && (!hasDaemonProjection || telemetry.status === "live")}
             cursorTime={investigationTime}
             onCursorTimeChange={(time) => {
               if (time === null) returnLive();
@@ -825,7 +888,7 @@ export function Dashboard() {
         {hasDaemonProjection && selectedDaemonNode ? (
           <>
             <div className={styles.inspectorHeader}>
-              <div><span>DAEMON INSPECTOR</span><kbd>{telemetry.status.toUpperCase()}</kbd></div>
+              <div><span>{isSavedReplay ? "STATE INSPECTOR" : "DAEMON INSPECTOR"}</span><kbd>{telemetryStatusLabel}</kbd></div>
               <p><i className={styles[selectedDaemonViewStatus]} />{selectedDaemonViewActivity} · L{selectedDaemonNode.depth}</p>
               <h2>{selectedDaemonNode.label}</h2>
               <span className={styles.role}>{selectedDaemonNode.kind}</span>
@@ -877,7 +940,7 @@ export function Dashboard() {
                   <section className={styles.detailSection}>
                     <div className={styles.asideLabel}><span>CAUSAL CALL GRAPH</span><em>{selectedDaemonTraceSpan ? "1 SELECTED" : "NO SPAN"}</em></div>
                     <ol className={styles.traceGraph} aria-label="Selected daemon call graph">
-                      <li><span>RUN</span><button onClick={() => setSelectedId(daemonRootId)}>{telemetry.state.rootSessionId ?? "unknown root"}</button></li>
+                      <li><span>RUN</span><button onClick={() => setSelectedId(daemonRootId)}>{effectiveTelemetryState.rootSessionId ?? "unknown root"}</button></li>
                       <li><span>AGENT</span><button onClick={() => setSelectedId(selectedDaemonNode.id)}>{selectedDaemonNode.label} · {selectedDaemonNode.id}</button></li>
                       <li><span>SPAN</span><b>{selectedDaemonTraceSpan ? `${selectedDaemonTraceSpan.kind}:${selectedDaemonTraceSpan.label ?? selectedDaemonTraceSpan.state}` : "no exact span at cursor"}</b></li>
                       <li><span>OUTCOME</span><b>{selectedDaemonTraceSpan ? `${selectedDaemonTraceSpan.state} · ${formatDuration(selectedDaemonTraceSpan.durationMs)}` : "unknown"}</b></li>

@@ -95,6 +95,7 @@ test("server-renders the searchable Knowledge workspace", async () => {
 test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
   const source = await readFile(new URL("../app/lib/knowledge-export.ts", import.meta.url), "utf8");
   const dashboard = await readFile(new URL("../app/components/KnowledgeDashboard.tsx", import.meta.url), "utf8");
+  const vault = await readFile(new URL("../app/components/WorkspaceStateVault.tsx", import.meta.url), "utf8");
   assert.match(source, /0x04034b50/);
   assert.match(source, /xl\/worksheets\/sheet1\.xml/);
   assert.match(source, /autoFilter/);
@@ -106,6 +107,26 @@ test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
   assert.match(dashboard, /Resize Title column/);
   assert.match(dashboard, /Resize Source Agent column/);
   assert.match(dashboard, /<svg className=\{styles\.connections\}/);
+  assert.doesNotMatch(dashboard, /depthRing|depthOne|depthTwo|depthThree/);
   assert.doesNotMatch(dashboard, /Durable learning registry/);
   assert.doesNotMatch(dashboard, /aria-label="Traces"/);
+  assert.match(vault, /LOAD & RESUME/);
+  assert.match(vault, /SAVE CURRENT/);
+});
+
+test("workspace states use durable metadata and blob-backed payloads", async () => {
+  const [route, schema, stateTypes, dashboard] = await Promise.all([
+    readFile(new URL("../app/api/states/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/lib/workspace-state.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/Dashboard.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(route, /env\.STATE_BLOBS\.put/);
+  assert.match(route, /workspace_states/);
+  assert.match(route, /MAX_STATE_BYTES/);
+  assert.match(schema, /idx_workspace_states_created_at/);
+  assert.match(stateTypes, /prime-observe-state@1/);
+  assert.match(dashboard, /SAVED REPLAY/);
+  assert.match(dashboard, /RETURN TO LIVE STREAM/);
+  assert.match(dashboard, /token\|secret\|key\|auth\|credential/);
 });
