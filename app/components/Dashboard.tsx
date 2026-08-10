@@ -665,16 +665,6 @@ export function Dashboard() {
         <div className={styles.railTop}>
           <button className={styles.railActive} aria-label="Run overview"><span>OV</span></button>
           <a href="/knowledge" aria-label="Knowledge"><span>KN</span></a>
-          <button aria-label="Topology"><span>TP</span></button>
-          <button aria-label="Traces"><span>TR</span><i>4</i></button>
-          <button aria-label="Logs"><span>LG</span></button>
-          <button aria-label="Metrics"><span>MX</span></button>
-          <button aria-label="Tests"><span>TS</span></button>
-        </div>
-        <div className={styles.railBottom}>
-          <a href="/progress" aria-label="Build progress"><span>BP</span></a>
-          <button aria-label="Settings"><span>ST</span></button>
-          <div className={styles.avatar}>AP</div>
         </div>
       </nav>
 

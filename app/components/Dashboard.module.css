@@ -107,7 +107,7 @@
   width: var(--rail);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   border-right: 1px solid var(--line-strong);
   background: #080b0d;
 }

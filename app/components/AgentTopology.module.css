@@ -132,18 +132,32 @@
 
 .grid ellipse {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.07);
-  stroke-width: 1;
-  stroke-dasharray: 1 7;
+  stroke: rgba(64, 201, 255, 0.2);
+  stroke-width: 1.25;
+  stroke-dasharray: 2 6;
+  filter: drop-shadow(0 0 3px rgba(64, 201, 255, 0.16));
 }
 
 .grid g:nth-of-type(2n) ellipse {
-  stroke: rgba(64, 201, 255, 0.11);
+  stroke: rgba(212, 255, 55, 0.21);
+  filter: drop-shadow(0 0 3px rgba(212, 255, 55, 0.13));
 }
 
-.grid text {
-  fill: #536069;
-  font: 500 8px/1 var(--font-mono, monospace);
+.grid .layerBadge {
+  fill: #071012;
+  stroke: rgba(64, 201, 255, 0.72);
+  stroke-width: 1.2;
+  filter: drop-shadow(0 0 5px rgba(64, 201, 255, 0.34));
+}
+
+.grid g:nth-of-type(2n) .layerBadge {
+  stroke: rgba(212, 255, 55, 0.72);
+  filter: drop-shadow(0 0 5px rgba(212, 255, 55, 0.28));
+}
+
+.grid .layerLabel {
+  fill: #d9e5e7;
+  font: 650 8px/1 var(--font-mono, monospace);
   letter-spacing: 0.08em;
 }
 

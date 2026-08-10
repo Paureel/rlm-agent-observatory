@@ -733,7 +733,19 @@ export function AgentTopology({
                     rx={radius * layout.horizontalScale}
                     ry={radius}
                   />
-                  <text x={centerX + 5} y={centerY - radius + 12}>
+                  <circle
+                    className={styles.layerBadge}
+                    cx={centerX + 12}
+                    cy={centerY - radius + 12}
+                    r={11}
+                  />
+                  <text
+                    className={styles.layerLabel}
+                    x={centerX + 12}
+                    y={centerY - radius + 12}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                  >
                     L{index + 1}
                   </text>
                 </g>

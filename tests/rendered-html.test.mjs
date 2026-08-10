@@ -37,7 +37,6 @@ test("server-renders the Prime observability command center", async () => {
   assert.match(html, /5 LAYERS/);
   assert.match(html, /Execution timeline/i);
   assert.match(html, /AGENT INSPECTOR/);
-  assert.match(html, /Build progress/);
 });
 
 test("keeps live telemetry, causal replay, and provenance explicit", async () => {
@@ -82,7 +81,6 @@ test("server-renders the searchable Knowledge workspace", async () => {
   const response = await render("/knowledge");
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /KNOWLEDGE BASE/);
   assert.match(html, /KNOWLEDGE MAP/);
   assert.match(html, /Memories/);
   assert.match(html, /Skills/);
@@ -104,4 +102,10 @@ test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
   assert.match(source, /Updated At \(UTC\)/);
   assert.match(dashboard, /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
   assert.match(dashboard, /\.xlsx/);
+  assert.match(dashboard, /Resize Type column/);
+  assert.match(dashboard, /Resize Title column/);
+  assert.match(dashboard, /Resize Source Agent column/);
+  assert.match(dashboard, /<svg className=\{styles\.connections\}/);
+  assert.doesNotMatch(dashboard, /Durable learning registry/);
+  assert.doesNotMatch(dashboard, /aria-label="Traces"/);
 });

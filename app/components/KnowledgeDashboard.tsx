@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 
 import { createKnowledgeWorkbook } from "../lib/knowledge-export";
 import styles from "./KnowledgeDashboard.module.css";
@@ -244,6 +244,8 @@ export function KnowledgeDashboard() {
   const [selectedId, setSelectedId] = useState(knowledgeItems[0].id);
   const [sortNewest, setSortNewest] = useState(true);
   const [exported, setExported] = useState(false);
+  const [columnWidths, setColumnWidths] = useState({ type: 116, title: 250, source: 178 });
+  const resizeState = useRef<{ key: keyof typeof columnWidths; pointerId: number; startX: number; startWidth: number; minimum: number; maximum: number } | null>(null);
 
   const counts = useMemo(() => Object.fromEntries(typeOrder.map((type) => [type, knowledgeItems.filter((item) => item.type === type).length])) as Record<KnowledgeType, number>, []);
   const filteredItems = useMemo(() => {
@@ -276,6 +278,36 @@ export function KnowledgeDashboard() {
     if (first) setSelectedId(first.id);
   };
 
+  const beginColumnResize = (
+    key: keyof typeof columnWidths,
+    minimum: number,
+    maximum: number,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeState.current = { key, pointerId: event.pointerId, startX: event.clientX, startWidth: columnWidths[key], minimum, maximum };
+  };
+
+  const moveColumnResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    const nextWidth = Math.min(state.maximum, Math.max(state.minimum, state.startWidth + event.clientX - state.startX));
+    setColumnWidths((current) => ({ ...current, [state.key]: Math.round(nextWidth) }));
+  };
+
+  const endColumnResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (resizeState.current?.pointerId !== event.pointerId) return;
+    resizeState.current = null;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
+  const columnStyle = {
+    "--type-column": `${columnWidths.type}px`,
+    "--title-column": `${columnWidths.title}px`,
+    "--source-column": `${columnWidths.source}px`,
+  } as CSSProperties;
+
   return (
     <div className={styles.shell}>
       <header className={styles.topbar}>
@@ -284,10 +316,6 @@ export function KnowledgeDashboard() {
           <img src="/brand/prime-butterfly.svg" alt="" />
           <b>PRIME</b><span>/ OBSERVE</span>
         </Link>
-        <div className={styles.pageIdentity}>
-          <span className={styles.liveDot} />
-          <div><b>KNOWLEDGE BASE</b><span>Durable learning registry</span></div>
-        </div>
         <div className={styles.metrics} aria-label="Knowledge counts">
           <div><b>{knowledgeItems.length}</b><span>TOTAL</span></div>
           {typeOrder.map((type) => <div key={type}><b>{counts[type]}</b><span>{typeMeta[type].short}</span></div>)}
@@ -301,15 +329,6 @@ export function KnowledgeDashboard() {
         <div>
           <Link href="/" aria-label="Live runs"><span>OV</span></Link>
           <Link className={styles.railActive} href="/knowledge" aria-label="Knowledge"><span>KN</span></Link>
-          <button aria-label="Traces"><span>TR</span><i>4</i></button>
-          <button aria-label="Logs"><span>LG</span></button>
-          <button aria-label="Metrics"><span>MX</span></button>
-          <button aria-label="Tests"><span>TS</span></button>
-        </div>
-        <div>
-          <Link href="/progress" aria-label="Build progress"><span>BP</span></Link>
-          <button aria-label="Settings"><span>ST</span></button>
-          <span className={styles.avatar}>AP</span>
         </div>
       </nav>
 
@@ -322,11 +341,16 @@ export function KnowledgeDashboard() {
         <section className={styles.graphPanel} aria-label="Circular learned knowledge visualization">
           <div className={styles.panelLabel}><span>01</span><b>KNOWLEDGE MAP</b><em>5 durable classes · linked lineage</em></div>
           <div className={styles.graph}>
-            <div className={`${styles.connection} ${styles.lineMemory}`}><i /></div>
-            <div className={`${styles.connection} ${styles.lineSkill}`}><i /></div>
-            <div className={`${styles.connection} ${styles.linePrompt}`}><i /></div>
-            <div className={`${styles.connection} ${styles.lineSubagent}`}><i /></div>
-            <div className={`${styles.connection} ${styles.lineRefinement}`}><i /></div>
+            <div className={`${styles.depthRing} ${styles.depthOne}`}><span>L1</span></div>
+            <div className={`${styles.depthRing} ${styles.depthTwo}`}><span>L2</span></div>
+            <div className={`${styles.depthRing} ${styles.depthThree}`}><span>L3</span></div>
+            <svg className={styles.connections} aria-hidden="true" preserveAspectRatio="none">
+              <line className={styles.lineMemory} x1="50%" y1="46%" x2="20%" y2="25%" />
+              <line className={styles.lineSkill} x1="50%" y1="46%" x2="80%" y2="25%" />
+              <line className={styles.linePrompt} x1="50%" y1="46%" x2="18%" y2="70%" />
+              <line className={styles.lineSubagent} x1="50%" y1="46%" x2="82%" y2="70%" />
+              <line className={styles.lineRefinement} x1="50%" y1="46%" x2="50%" y2="88%" />
+            </svg>
             <button className={styles.centerNode} onClick={() => selectType("All")} aria-pressed={activeType === "All"}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/brand/prime-butterfly.svg" alt="" />
@@ -354,8 +378,13 @@ export function KnowledgeDashboard() {
             <label className={styles.search}><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, source, trigger, tag…" aria-label="Search knowledge" /><kbd>⌘ K</kbd></label>
           </div>
           <div className={styles.tableWrap}>
-            <table>
-              <thead><tr><th>TYPE</th><th>TITLE</th><th>SOURCE AGENT</th><th>TRIGGER</th><th>OUTCOME</th><th><button onClick={() => setSortNewest((value) => !value)}>UPDATED {sortNewest ? "↓" : "↑"}</button></th></tr></thead>
+            <table style={columnStyle}>
+              <thead><tr>
+                <th>TYPE<button className={styles.resizeHandle} aria-label="Resize Type column" onPointerDown={(event) => beginColumnResize("type", 78, 220, event)} onPointerMove={moveColumnResize} onPointerUp={endColumnResize} onPointerCancel={endColumnResize} /></th>
+                <th>TITLE<button className={styles.resizeHandle} aria-label="Resize Title column" onPointerDown={(event) => beginColumnResize("title", 140, 480, event)} onPointerMove={moveColumnResize} onPointerUp={endColumnResize} onPointerCancel={endColumnResize} /></th>
+                <th>SOURCE AGENT<button className={styles.resizeHandle} aria-label="Resize Source Agent column" onPointerDown={(event) => beginColumnResize("source", 112, 360, event)} onPointerMove={moveColumnResize} onPointerUp={endColumnResize} onPointerCancel={endColumnResize} /></th>
+                <th>TRIGGER</th><th>OUTCOME</th><th><button onClick={() => setSortNewest((value) => !value)}>UPDATED {sortNewest ? "↓" : "↑"}</button></th>
+              </tr></thead>
               <tbody>
                 {filteredItems.map((item) => (
                   <tr
