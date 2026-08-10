@@ -28,6 +28,7 @@ import {
   type TelemetryUsageObservation,
 } from "../lib/telemetry-projection";
 import WorkspaceStateVault from "./WorkspaceStateVault";
+import RouteTransitionLink from "./RouteTransitionLink";
 
 const statusLabel = {
   working: "Working",
@@ -375,7 +376,11 @@ export function Dashboard() {
     () => projectPrimeTelemetryState(effectiveTelemetryState),
     [effectiveTelemetryState],
   );
-  const hasDaemonProjection = telemetryProjection !== null && (isSavedReplay ? loadedRunState?.telemetryState?.snapshot != null : telemetry.isDaemonData);
+  const hasDaemonProjection = telemetryProjection !== null && (
+    isSavedReplay
+      ? loadedRunState?.telemetryState?.snapshot != null
+      : telemetry.isDaemonData && telemetry.status === "live"
+  );
   const daemonNodes = useMemo(
     () => telemetryProjection?.agentNodes ?? [],
     [telemetryProjection],
@@ -462,10 +467,10 @@ export function Dashboard() {
   const sourceBadge = isSavedReplay
     ? `SAVED · ${(loadedWorkspaceState?.name ?? "CHECKPOINT").toUpperCase()}`
     : !telemetryUrl
-    ? "SIMULATED FEED"
+    ? "NO TELEMETRY"
     : hasDaemonProjection
       ? telemetry.status === "live" ? "DAEMON LIVE" : `DAEMON ${telemetry.status.toUpperCase()}`
-      : `SIMULATED FALLBACK · ${telemetry.status.toUpperCase()}`;
+      : `NO LIVE DATA · ${telemetry.status.toUpperCase()}`;
   const selectedDaemonNode = daemonNodes.find((node) => node.id === selectedId) ?? daemonRoot ?? null;
   const selectedDaemonUsage = selectedDaemonNode ? selectUsage(selectedDaemonNode) : null;
   const selectedDaemonChildren = selectedDaemonNode
@@ -540,7 +545,6 @@ export function Dashboard() {
   const selectedDaemonTraceEvidence = (telemetryProjection?.causalEvidence ?? [])
     .filter((record) => selectedDaemonTraceEvidenceKeys.has(record.key));
   const activeSelectedId = hasDaemonProjection && selectedDaemonNode ? selectedDaemonNode.id : selectedId;
-  const tokenTotal = 482.7 + Math.max(0, elapsed - 787) * 0.032;
   const viewAgents = useMemo(() => {
     if (investigationTime === null) return agents;
     return agents.map((agent) => {
@@ -687,35 +691,35 @@ export function Dashboard() {
           <b>PRIME</b><span>/ OBSERVE</span>
         </div>
         <div className={styles.runCrumb}>
-          <span className={styles.liveDot} />
-          <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "run_01K2F8B91"}</b>
-          <span>{hasDaemonProjection ? daemonRoot?.label ?? "Prime Agent run" : "protocol-observability"}</span>
+          <span className={hasDaemonProjection ? styles.liveDot : styles.offlineDot} />
+          <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "NO RUN"}</b>
+          <span>{hasDaemonProjection ? daemonRoot?.label ?? "Prime Agent run" : "Attach telemetry or load a saved project"}</span>
           <em
-            className={`${styles.sourceBadge} ${hasDaemonProjection || isSavedReplay ? styles.sourceBadgeDaemon : telemetryUrl ? styles.sourceBadgeFallback : ""}`}
-            title={sourceBadge === "SIMULATED FEED" ? "Built-in demonstration data; no Prime daemon telemetry is connected." : undefined}
+            className={`${styles.sourceBadge} ${hasDaemonProjection || isSavedReplay ? styles.sourceBadgeDaemon : styles.sourceBadgeOffline}`}
           >{sourceBadge}</em>
           <kbd>⌄</kbd>
         </div>
         <div className={styles.topMetrics}>
-          <Metric label="ELAPSED" value={hasDaemonProjection ? "unknown" : elapsedText} />
-          <Metric label="AGENTS" value={String(hasDaemonProjection ? daemonNodes.length : 20)} />
-          <Metric label="ACTIVE" value={String(hasDaemonProjection ? daemonViewActiveCount : 12)} />
-          <Metric label="TOKENS" value={hasDaemonProjection ? daemonTokenTotal === null ? "unknown" : (daemonTokenTotal / 1000).toFixed(1) : tokenTotal.toFixed(1)} unit={hasDaemonProjection && daemonTokenTotal === null ? undefined : "K"} />
-          <Metric label={hasDaemonProjection ? "SIGNALS" : "ERRORS"} value={hasDaemonProjection ? String(daemonViewSignalCount) : "0.7"} unit={hasDaemonProjection ? undefined : "%"} alert={hasDaemonProjection ? daemonViewSignalCount > 0 : true} />
+          <Metric label="ELAPSED" value={hasDaemonProjection ? "unknown" : "—"} />
+          <Metric label="AGENTS" value={hasDaemonProjection ? String(daemonNodes.length) : "—"} />
+          <Metric label="ACTIVE" value={hasDaemonProjection ? String(daemonViewActiveCount) : "—"} />
+          <Metric label="TOKENS" value={hasDaemonProjection ? daemonTokenTotal === null ? "unknown" : (daemonTokenTotal / 1000).toFixed(1) : "—"} unit={hasDaemonProjection && daemonTokenTotal !== null ? "K" : undefined} />
+          <Metric label="SIGNALS" value={hasDaemonProjection ? String(daemonViewSignalCount) : "—"} alert={hasDaemonProjection && daemonViewSignalCount > 0} />
           <div className={styles.sparkline} aria-label={hasDaemonProjection ? "Token rate not emitted by daemon" : "Token throughput sparkline"}>
-            {hasDaemonProjection ? <small>RATE N/A</small> : spark.map((height, index) => <span key={index} style={{ height: `${height}%` }} />)}
+            {hasDaemonProjection && !isSavedReplay ? spark.map((height, index) => <span key={index} style={{ height: `${height}%` }} />) : <small>RATE N/A</small>}
           </div>
         </div>
         <div className={styles.topActions}>
-          <button aria-label="Search dashboard" disabled={hasDaemonProjection} onClick={() => document.getElementById("activity-search")?.focus()}>⌕</button>
-          <button aria-label="Open alerts" className={styles.alertButton}>{hasDaemonProjection ? daemonViewSignalCount : 2}</button>
+          <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} canSave={hasDaemonProjection} saveDisabledReason="Connect live telemetry or load a project before saving." triggerClassName={styles.topStateButton} />
+          <button aria-label="Search dashboard" disabled={!hasDaemonProjection} onClick={() => document.getElementById("activity-search")?.focus()}>⌕</button>
+          <button aria-label="Open alerts" className={styles.alertButton}>{hasDaemonProjection ? daemonViewSignalCount : 0}</button>
           <button
             className={styles.liveToggle}
-            aria-pressed={hasDaemonProjection ? !isSavedReplay : live}
-            disabled={hasDaemonProjection}
+            aria-pressed={hasDaemonProjection && !isSavedReplay}
+            disabled
             onClick={() => live ? investigateAt(activeTimelineNow, "Stream paused") : returnLive()}
           >
-            <i />{isSavedReplay ? "REPLAY" : hasDaemonProjection ? "STREAM" : live ? "LIVE" : "PAUSED"}
+            <i />{isSavedReplay ? "REPLAY" : hasDaemonProjection ? "STREAM" : "OFFLINE"}
           </button>
         </div>
       </header>
@@ -723,11 +727,22 @@ export function Dashboard() {
       <nav className={styles.rail} aria-label="Dashboard sections">
         <div className={styles.railTop}>
           <button className={styles.railActive} aria-label="Run overview"><span>OV</span></button>
-          <a href="/knowledge" aria-label="Knowledge"><span>KN</span></a>
+          <RouteTransitionLink href="/knowledge" aria-label="Knowledge"><span>KN</span></RouteTransitionLink>
         </div>
       </nav>
 
       <main className={styles.main}>
+        {!hasDaemonProjection ? (
+          <section className={styles.emptyRunState} aria-label="No live run connected">
+            <div className={styles.emptyRunOrb}><i /><span>NO SOURCE</span></div>
+            <p>PRIME AGENT / OBSERVABILITY</p>
+            <h1>No live telemetry or project loaded</h1>
+            <span>Attach the local Prime daemon stream to observe a run, or load a durable checkpoint to resume its exact visualization.</span>
+            <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} canSave={false} saveDisabledReason="There is no run state to save yet." triggerClassName={styles.emptyStateButton} />
+            <small>{telemetryUrl ? `${telemetryStatusLabel} · waiting for a validated snapshot` : "No telemetry endpoint configured"}</small>
+          </section>
+        ) : (
+          <>
         <section className={styles.runHeader}>
           <div>
             <p>LIVE RUN / <span>PRIME-AGENT</span></p>
@@ -739,7 +754,6 @@ export function Dashboard() {
             <p>{hasDaemonProjection ? "not emitted by daemon" : <><b>2</b> signals need attention</>}</p>
           </div>
           <div className={styles.runButtons}>
-            <WorkspaceStateVault kind="run" createState={createWorkspaceState} onLoad={loadWorkspaceState} triggerClassName={styles.stateVaultButton} />
             <button className={styles.stopButton} disabled={hasDaemonProjection}>{hasDaemonProjection ? "READ ONLY" : "■ STOP RUN"}</button>
           </div>
         </section>
@@ -747,7 +761,7 @@ export function Dashboard() {
         {(telemetryUrl || isSavedReplay) && (
           <section className={styles.telemetryRibbon} aria-label="Prime daemon telemetry provenance">
             <span><i className={hasDaemonProjection ? styles.telemetryOk : styles.telemetryPending} />{telemetryStatusLabel}</span>
-            <span>SOURCE <b>{hasDaemonProjection ? telemetryProjection.metadata.source : "simulated fallback"}</b></span>
+            <span>SOURCE <b>{telemetryProjection.metadata.source}</b></span>
             <span>CURSOR <b>{telemetryProjection?.metadata.cursor ? `${telemetryProjection.metadata.cursor.generation}:${telemetryProjection.metadata.cursor.sequence}` : "unknown"}</b></span>
             <span>EVENT ID <b>{effectiveTelemetryState.lastEventId ?? "unknown"}</b></span>
             <span>OBSERVED <b>{telemetryProjection?.metadata.observedAt.iso ?? "unknown"}</b></span>
@@ -885,10 +899,19 @@ export function Dashboard() {
             </div>
           </div>
         </section>
+          </>
+        )}
       </main>
 
       <aside className={styles.inspector}>
-        {hasDaemonProjection && selectedDaemonNode ? (
+        {!hasDaemonProjection ? (
+          <div className={styles.emptyInspector}>
+            <span>AGENT INSPECTOR</span>
+            <i />
+            <b>No agent selected</b>
+            <p>The inspector activates when live telemetry or a saved project is loaded.</p>
+          </div>
+        ) : selectedDaemonNode ? (
           <>
             <div className={styles.inspectorHeader}>
               <div><span>{isSavedReplay ? "STATE INSPECTOR" : "DAEMON INSPECTOR"}</span><kbd>{telemetryStatusLabel}</kbd></div>

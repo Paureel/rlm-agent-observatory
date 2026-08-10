@@ -37,6 +37,13 @@ body {
   font-family: var(--font-sans);
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
+  transition: opacity .13s ease, transform .13s ease, filter .13s ease;
+}
+
+html[data-route-leaving="true"] body {
+  opacity: 0;
+  transform: translateY(4px) scale(.998);
+  filter: saturate(.78);
 }
 
 button,

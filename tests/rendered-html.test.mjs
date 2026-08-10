@@ -31,11 +31,10 @@ test("server-renders the Prime observability command center", async () => {
   const html = await response.text();
   assert.match(html, /PRIME/);
   assert.match(html, /OBSERVE/);
-  assert.match(html, /SIMULATED FEED/);
-  assert.match(html, /AGENT TOPOLOGY/);
-  assert.match(html, /20 NODES/);
-  assert.match(html, /5 LAYERS/);
-  assert.match(html, /Execution timeline/i);
+  assert.match(html, /NO TELEMETRY/);
+  assert.match(html, /No live telemetry or project loaded/);
+  assert.match(html, /SAVE \/ LOAD/);
+  assert.doesNotMatch(html, /SIMULATED FEED/);
   assert.match(html, /AGENT INSPECTOR/);
 });
 
@@ -49,8 +48,8 @@ test("keeps live telemetry, causal replay, and provenance explicit", async () =>
     readFile(new URL("../app/progress/page.tsx", import.meta.url), "utf8"),
   ]);
 
-  assert.match(dashboard, /SIMULATED FEED/);
-  assert.match(dashboard, /Built-in demonstration data; no Prime daemon telemetry is connected/);
+  assert.doesNotMatch(dashboard, /SIMULATED FEED|SIMULATED FALLBACK/);
+  assert.match(dashboard, /NO LIVE DATA/);
   assert.doesNotMatch(dashboard, /OPEN WORKSPACE/);
   assert.match(dashboard, /DAEMON LIVE/);
   assert.match(dashboard, /timelineEventId/);
@@ -111,9 +110,24 @@ test("Knowledge export emits a real metadata-rich OOXML workbook", async () => {
   assert.match(dashboard, /<svg className=\{styles\.connections\}/);
   assert.doesNotMatch(dashboard, /depthRing|depthOne|depthTwo|depthThree/);
   assert.doesNotMatch(dashboard, /Durable learning registry/);
+  assert.doesNotMatch(dashboard, /5 durable classes · linked lineage/);
   assert.doesNotMatch(dashboard, /aria-label="Traces"/);
   assert.match(vault, /LOAD & RESUME/);
   assert.match(vault, /SAVE CURRENT/);
+});
+
+test("OV and Knowledge use deliberate route transitions", async () => {
+  const [transition, dashboard, knowledge, globals] = await Promise.all([
+    readFile(new URL("../app/components/RouteTransitionLink.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/Dashboard.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/KnowledgeDashboard.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(transition, /data-route-leaving/);
+  assert.match(transition, /router\.push/);
+  assert.match(dashboard, /RouteTransitionLink/);
+  assert.match(knowledge, /RouteTransitionLink/);
+  assert.match(globals, /html\[data-route-leaving="true"\]/);
 });
 
 test("workspace states use durable metadata and blob-backed payloads", async () => {

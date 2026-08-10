@@ -10,6 +10,8 @@ interface WorkspaceStateVaultProps {
   createState: () => WorkspaceStatePayload;
   onLoad: (state: LoadedWorkspaceState) => void;
   triggerClassName?: string;
+  canSave?: boolean;
+  saveDisabledReason?: string;
 }
 
 const formatter = new Intl.DateTimeFormat("en-GB", {
@@ -26,7 +28,7 @@ function bytesLabel(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassName }: WorkspaceStateVaultProps) {
+export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassName, canSave = true, saveDisabledReason }: WorkspaceStateVaultProps) {
   const [open, setOpen] = useState(false);
   const [states, setStates] = useState<WorkspaceStateRecord[]>([]);
   const [name, setName] = useState("");
@@ -55,6 +57,10 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
   }, [open]);
 
   const save = async () => {
+    if (!canSave) {
+      setError(saveDisabledReason ?? "Connect or load a state before saving.");
+      return;
+    }
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError("Name this state before saving it.");
@@ -136,7 +142,7 @@ export function WorkspaceStateVault({ kind, createState, onLoad, triggerClassNam
 
             <div className={styles.saveRow}>
               <label><span>STATE NAME</span><input value={name} maxLength={80} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void save()} placeholder={`${kind === "run" ? "Run checkpoint" : "Knowledge checkpoint"} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} /></label>
-              <button onClick={() => void save()} disabled={busyId !== null}>{busyId === "save" ? "SAVING…" : "SAVE CURRENT"}</button>
+              <button onClick={() => void save()} disabled={busyId !== null || !canSave} title={!canSave ? saveDisabledReason : undefined}>{busyId === "save" ? "SAVING…" : "SAVE CURRENT"}</button>
             </div>
 
             {error && <p className={styles.error} role="alert">{error}</p>}

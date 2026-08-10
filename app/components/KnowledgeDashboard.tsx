@@ -7,6 +7,7 @@ import { createKnowledgeWorkbook } from "../lib/knowledge-export";
 import { WORKSPACE_STATE_SCHEMA, type KnowledgeWorkspaceState, type LoadedWorkspaceState } from "../lib/workspace-state";
 import styles from "./KnowledgeDashboard.module.css";
 import WorkspaceStateVault from "./WorkspaceStateVault";
+import RouteTransitionLink from "./RouteTransitionLink";
 
 type KnowledgeType = "Memory" | "Skill" | "Prompt Note" | "Subagent" | "Refinement";
 
@@ -372,7 +373,7 @@ export function KnowledgeDashboard() {
 
       <nav className={styles.rail} aria-label="Dashboard sections">
         <div>
-          <Link href="/" aria-label="Live runs"><span>OV</span></Link>
+          <RouteTransitionLink href="/" aria-label="Live runs"><span>OV</span></RouteTransitionLink>
           <Link className={styles.railActive} href="/knowledge" aria-label="Knowledge"><span>KN</span></Link>
         </div>
       </nav>
@@ -384,7 +385,7 @@ export function KnowledgeDashboard() {
         </section>
 
         <section className={styles.graphPanel} aria-label="Circular learned knowledge visualization">
-          <div className={styles.panelLabel}><span>01</span><b>KNOWLEDGE MAP</b><em>5 durable classes · linked lineage</em></div>
+          <div className={styles.panelLabel}><span>01</span><b>KNOWLEDGE MAP</b></div>
           <div className={styles.graph}>
             <svg className={styles.connections} aria-hidden="true" preserveAspectRatio="none">
               <line className={styles.lineMemory} x1="50%" y1="46%" x2="20%" y2="25%" />
