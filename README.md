@@ -7,7 +7,7 @@
 <h1 align="center">RLM Agent Observatory</h1>
 
 <p align="center">
-  A standalone command center for inspecting deeply recursive agent runs in real time—and replaying them later without losing their knowledge state.
+  Real-time observability and replay for deeply recursive Prime Agent runs, designed to expand to similar agent frameworks.
 </p>
 
 <p align="center">
@@ -20,9 +20,7 @@
   <a href="https://x.com/aurel_pr"><img alt="X @aurel_pr" src="https://img.shields.io/badge/X-%40aurel__pr-000000.svg?logo=x&logoColor=white"></a>
 </p>
 
-RLM Agent Observatory turns Prime Agent’s public daemon stream into one unified operational view: circular topology, synchronized execution history, structured activity, per-agent transcript output, causal inspection, durable knowledge, and complete project save/load.
-
-The observatory and Prime Agent remain separate repositories. Prime Agent is cloned into the ignored `upstream/prime-agent` dependency directory during installation, pinned to a reviewed commit, and is never committed into this repository.
+RLM Agent Observatory turns [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent)’s public daemon stream into one unified operational view: circular topology, synchronized execution history, structured activity, per-agent transcript output, causal inspection, durable knowledge, and complete project save/load. It currently works with Prime Agent only, with support for other recursive-agent frameworks planned.
 
 ## What you can inspect
 
@@ -30,7 +28,7 @@ The observatory and Prime Agent remain separate repositories. Prime Agent is clo
 - A non-resetting execution timeline with live edge, historical cursor, filters, and linked selection.
 - Agent output classified as prompts, assistant output, protected reasoning markers, tool arguments, tool results, and errors.
 - Status, token usage, tasks, evidence, relationships, and source events in the inspector.
-- Prime’s structured durable memories, skills, prompt notes, and refinements—never guessed from transcript prose.
+- Prime’s structured durable memories, skills, prompt notes, and refinements, never guessed from transcript prose.
 - Atomic project snapshots that save and restore the run, timeline, transcript, topology, selection, and knowledge together.
 - Authenticated loopback telemetry with bounded buffers, explicit completeness, and credential filtering.
 
@@ -75,13 +73,13 @@ This walkthrough uses a completed **TriSL-Cancer synthetic-lethality research ru
 Keep the dashboard, bridge, and Prime Agent in separate terminals:
 
 ```bash
-# Terminal 1 — dashboard
+# Terminal 1: dashboard
 npm run dev
 
-# Terminal 2 — read-only Prime daemon bridge
+# Terminal 2: read-only Prime daemon bridge
 npm run telemetry:bridge
 
-# Terminal 3 — Prime Agent
+# Terminal 3: Prime Agent
 prime-agent
 ```
 
