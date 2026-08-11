@@ -33,7 +33,13 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  touch-action: manipulation;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.canvasPanning {
+  cursor: grabbing;
 }
 
 .legend {
@@ -121,6 +127,11 @@
   text-align: center;
 }
 
+.world {
+  transform-origin: 0 0;
+  transition: transform 110ms linear;
+}
+
 .grid {
   pointer-events: none;
 }
@@ -132,15 +143,16 @@
 
 .grid ellipse {
   fill: none;
-  stroke: rgba(64, 201, 255, 0.2);
-  stroke-width: 1.25;
-  stroke-dasharray: 2 6;
-  filter: drop-shadow(0 0 3px rgba(64, 201, 255, 0.16));
+  stroke: rgba(64, 201, 255, 0.48);
+  stroke-width: 1.55;
+  stroke-dasharray: 4 7;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 4px rgba(64, 201, 255, 0.3));
 }
 
 .grid g:nth-of-type(2n) ellipse {
-  stroke: rgba(212, 255, 55, 0.21);
-  filter: drop-shadow(0 0 3px rgba(212, 255, 55, 0.13));
+  stroke: rgba(212, 255, 55, 0.44);
+  filter: drop-shadow(0 0 4px rgba(212, 255, 55, 0.25));
 }
 
 .grid .layerBadge {
@@ -162,8 +174,11 @@
 }
 
 .graph {
-  transform-origin: center;
-  transition: transform 180ms ease-out;
+  transform-origin: 0 0;
+}
+
+.canvasPanning .world {
+  transition: none;
 }
 
 .edge {
@@ -527,7 +542,7 @@
     animation: none;
   }
 
-  .graph,
+  .world,
   .edge,
   .selectionHalo,
   .nodeRing {

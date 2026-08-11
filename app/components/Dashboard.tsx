@@ -957,7 +957,7 @@ export function Dashboard() {
           <div className={styles.mapFooter}>
             <span><kbd>CLICK</kbd> inspect agent</span>
             <span><kbd>⌘ K</kbd> search</span>
-            <span className={styles.mapHint}>Use controls to zoom · FIT to reset</span>
+            <span className={styles.mapHint}>Drag to pan · Wheel to zoom · FIT to reset</span>
           </div>
         </section>
 

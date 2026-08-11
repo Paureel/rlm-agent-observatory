@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="public/brand/rlm-agent-observatory.svg" width="88" height="88" alt="RLM Agent Observatory mark">
+  <a href="docs/images/readme-hero.png">
+    <img src="docs/images/readme-hero.png" alt="RLM Agent Observatory recursive agent topology with root-centered execution rings and live telemetry traces">
+  </a>
 </p>
 
 <h1 align="center">RLM Agent Observatory</h1>
@@ -66,7 +68,7 @@ The bridge binds to `127.0.0.1`, accepts the local dashboard origin only, and do
 
 ## Visual tutorial
 
-This walkthrough uses a completed synthetic OncoTrace validation run. The same controls work while a run is active and after it has been restored from a saved project.
+This walkthrough uses a completed **TriSL-Cancer synthetic-lethality research run** restored as one immutable project. The captured state contains 15 recursively organized agents, three execution layers, 16 replayable spans, and 13 first-class Prime harness knowledge records. The same controls work while a run is active.
 
 ### 1. Attach the observatory to Prime Agent
 
@@ -83,27 +85,27 @@ npm run telemetry:bridge
 prime-agent
 ```
 
-Open the **complete Dashboard URL printed by the bridge**, not bare `localhost:3000`. A healthy attachment shows `DAEMON LIVE`, the selected root, agent count, recursive topology, live execution timeline, and activity stream.
+Open the **complete Dashboard URL printed by the bridge**, not bare `localhost:3000`. A healthy attachment shows `DAEMON LIVE`, the selected root, agent count, recursive topology, live execution timeline, and activity stream. Drag the topology to pan, use the mouse wheel to zoom around the pointer, and use `FIT` to recenter the root-anchored execution rings.
 
-[![Live RLM Agent Observatory Overview showing recursive topology and synchronized execution timeline](docs/images/tutorial-overview.png)](docs/images/tutorial-overview.png)
+[![TriSL-Cancer project loaded in RLM Agent Observatory with recursive topology and synchronized execution timeline](docs/images/tutorial-overview.png)](docs/images/tutorial-overview.png)
 
 ### 2. Inspect one agent and its emitted output
 
-Select a node in the topology or an agent row in the timeline, then open the inspector’s `OUTPUT` tab. The transcript stays attached to that agent and visibly separates full prompts, assistant output, protected-reasoning markers, tool arguments, tool results, and errors. `FOLLOWING` keeps the newest emitted record in view; scrolling alone does not pause it.
+Select a node in the topology or an agent row in the timeline, then open the inspector’s `OUTPUT` tab. The transcript stays attached to that agent and visibly separates full prompts, assistant commentary, final answers, protected-reasoning markers, tool arguments, tool results, and errors. `FOLLOWING` keeps the newest emitted record in view; scrolling alone does not pause it.
 
-[![Selected Prime Agent root with classified tool results, final output, and protected-reasoning marker](docs/images/tutorial-agent-output.png)](docs/images/tutorial-agent-output.png)
+[![TriSL-Cancer root transcript with classified tool results, final output, and protected-reasoning marker](docs/images/tutorial-agent-output.png)](docs/images/tutorial-agent-output.png)
 
 ### 3. Investigate durable knowledge from the same run
 
-Choose `KN` in the left rail. Knowledge is not a separate project: it is the structured Prime harness state linked to the active or restored run. Filter `Memories`, `Skills`, `Prompt Notes`, or `Refinements`; search by title, source, trigger, or tag; select an item to inspect its provenance; or choose `EXPORT TO EXCEL` for the complete metadata-rich workbook.
+Choose `KN` in the left rail. Knowledge is not a separate project: it is the structured Prime harness state linked to the active or restored run. In this TriSL-Cancer capture, the registry contains one memory, five skills, five prompt notes, and two refinements. Filter those durable classes, search by title, source, trigger, or tag, select an item to inspect its provenance, or choose `EXPORT TO EXCEL` for the complete metadata-rich workbook.
 
-[![Knowledge view showing connected learned-knowledge categories, searchable registry, timeline, and inspector](docs/images/tutorial-knowledge.png)](docs/images/tutorial-knowledge.png)
+[![TriSL-Cancer knowledge view showing connected durable categories, searchable registry, timeline, and inspector](docs/images/tutorial-knowledge.png)](docs/images/tutorial-knowledge.png)
 
 ### 4. Save, export, load, and resume the whole project
 
-Choose `SAVE / LOAD` from either `OV` or `KN`, name the checkpoint, and select `SAVE CURRENT`. One atomic project contains the run projection, topology, execution history, activity, transcript, selection, filters, replay cursor, and durable knowledge. `LOAD PROJECT` restores both tabs together; `EXPORT` creates a portable `.rlmobservatory.json` backup; `IMPORT PROJECT` restores that backup in another compatible browser profile.
+Choose `SAVE / LOAD` from either `OV` or `KN`, name the checkpoint, and select `SAVE CURRENT`. One atomic project contains the run projection, topology, execution history, activity, transcript, selection, filters, replay cursor, and durable knowledge. The pictured `TriSL-Cancer · completed` record restores 15 agents, 13 knowledge records, and 16 replayable spans across both tabs. `EXPORT` creates a portable `.rlmobservatory.json` backup; `IMPORT PROJECT` restores that backup in another compatible browser profile.
 
-[![Centered local project vault for saving, importing, loading, exporting, and deleting complete run states](docs/images/tutorial-project-vault.png)](docs/images/tutorial-project-vault.png)
+[![Project Vault containing the complete TriSL-Cancer run, knowledge state, and replay history](docs/images/tutorial-project-vault.png)](docs/images/tutorial-project-vault.png)
 
 Saved projects remain in browser IndexedDB unless explicitly exported. Both saved projects and exported files can contain prompts and credential-filtered tool payloads, so treat them as sensitive data.
 

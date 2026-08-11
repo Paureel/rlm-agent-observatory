@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
 } from "react";
 import styles from "./AgentTopology.module.css";
 
@@ -82,9 +84,10 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: "Idle",
 };
 
-const ZOOM_MIN = 0.9;
-const ZOOM_MAX = 1.6;
+const ZOOM_MIN = 0.65;
+const ZOOM_MAX = 2.4;
 const ZOOM_STEP = 0.15;
+const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const FALLBACK_VIEWPORT = { width: 960, height: 560 };
 
 function clamp(value: number, minimum: number, maximum: number) {
@@ -526,6 +529,13 @@ export function AgentTopology({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panGestureRef = useRef<{
+    pointerId: number;
+    startPan: Point;
+    startPointer: Point;
+  } | null>(null);
   const accessibleId = useId().replace(/:/g, "");
 
   useEffect(() => {
@@ -614,13 +624,80 @@ export function AgentTopology({
     }
   };
 
-  const centerX = viewport.width / 2;
-  const centerY = viewport.height / 2;
-  const rootTransform = `translate(${centerX} ${centerY}) scale(${zoom}) translate(${-centerX} ${-centerY})`;
+  const layoutRoot = layout.root ? layout.byId.get(layout.root.id) : undefined;
+  const rootX = layoutRoot?.x ?? viewport.width / 2;
+  const rootY = layoutRoot?.y ?? viewport.height / 2;
+  const worldTransform = `translate(${rootX + pan.x} ${rootY + pan.y}) scale(${zoom}) translate(${-rootX} ${-rootY})`;
+
+  const resetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
+    event.preventDefault();
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const pointer = {
+      x: event.clientX - bounds.left,
+      y: event.clientY - bounds.top,
+    };
+    const nextZoom = clamp(
+      Number(
+        (zoom * Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY)).toFixed(3),
+      ),
+      ZOOM_MIN,
+      ZOOM_MAX,
+    );
+
+    if (nextZoom === zoom) return;
+
+    const worldX = (pointer.x - rootX - pan.x) / zoom;
+    const worldY = (pointer.y - rootY - pan.y) / zoom;
+    setPan({
+      x: pointer.x - rootX - worldX * nextZoom,
+      y: pointer.y - rootY - worldY * nextZoom,
+    });
+    setZoom(nextZoom);
+  };
+
+  const handlePanStart = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("[data-agent-node]")) return;
+
+    event.currentTarget.setPointerCapture(event.pointerId);
+    panGestureRef.current = {
+      pointerId: event.pointerId,
+      startPan: pan,
+      startPointer: { x: event.clientX, y: event.clientY },
+    };
+    setIsPanning(true);
+  };
+
+  const handlePanMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const gesture = panGestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+
+    setPan({
+      x: gesture.startPan.x + event.clientX - gesture.startPointer.x,
+      y: gesture.startPan.y + event.clientY - gesture.startPointer.y,
+    });
+  };
+
+  const handlePanEnd = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (panGestureRef.current?.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    panGestureRef.current = null;
+    setIsPanning(false);
+  };
+
   const tooltipPosition = detailNode
     ? (() => {
-        const screenX = centerX + (detailNode.x - centerX) * zoom;
-        const screenY = centerY + (detailNode.y - centerY) * zoom;
+        const screenX = rootX + pan.x + (detailNode.x - rootX) * zoom;
+        const screenY = rootY + pan.y + (detailNode.y - rootY) * zoom;
         const popoverWidth = Math.min(276, viewport.width - 24);
         const desiredLeft =
           screenX > viewport.width * 0.62
@@ -645,7 +722,9 @@ export function AgentTopology({
     >
       <p className={styles.srOnly} id={describedBy}>
         Tab between agents. Press Enter or Space to select. Use Left Arrow for
-        the parent agent and Right Arrow for the first subagent.
+        the parent agent and Right Arrow for the first subagent. Drag the empty
+        canvas to pan, use the mouse wheel to zoom, and double-click to reset
+        the view.
       </p>
 
       <div className={styles.stage} ref={stageRef}>
@@ -674,7 +753,7 @@ export function AgentTopology({
           <button
             type="button"
             className={styles.fitButton}
-            onClick={() => setZoom(1)}
+            onClick={resetView}
             aria-label="Fit topology to view"
           >
             FIT
@@ -698,19 +777,26 @@ export function AgentTopology({
 
         {layout.root ? (
           <svg
-            className={styles.canvas}
+            className={`${styles.canvas}${isPanning ? ` ${styles.canvasPanning}` : ""}`}
             viewBox={`0 0 ${viewport.width} ${viewport.height}`}
             role="group"
             aria-label={`${ariaLabel}: ${layout.nodes.length} agents across ${layout.maxDepth} subagent layers`}
             aria-describedby={describedBy}
+            onWheel={handleWheel}
+            onPointerDown={handlePanStart}
+            onPointerMove={handlePanMove}
+            onPointerUp={handlePanEnd}
+            onPointerCancel={handlePanEnd}
+            onDoubleClick={resetView}
           >
-            <g aria-hidden="true" className={styles.grid} transform={rootTransform}>
+            <g className={styles.world} transform={worldTransform}>
+            <g aria-hidden="true" className={styles.grid}>
               {Array.from({ length: 12 }, (_, index) => {
                 const angle = (index / 12) * Math.PI * 2;
                 const outerRadius = layout.layers.at(-1) ?? 0;
                 const point = polarPoint(
-                  centerX,
-                  centerY,
+                  rootX,
+                  rootY,
                   outerRadius,
                   angle,
                   layout.horizontalScale,
@@ -718,8 +804,8 @@ export function AgentTopology({
                 return (
                   <line
                     key={index}
-                    x1={centerX}
-                    y1={centerY}
+                    x1={rootX}
+                    y1={rootY}
                     x2={point.x}
                     y2={point.y}
                   />
@@ -728,21 +814,21 @@ export function AgentTopology({
               {layout.layers.map((radius, index) => (
                 <g key={radius}>
                   <ellipse
-                    cx={centerX}
-                    cy={centerY}
+                    cx={rootX}
+                    cy={rootY}
                     rx={radius * layout.horizontalScale}
                     ry={radius}
                   />
                   <circle
                     className={styles.layerBadge}
-                    cx={centerX + 12}
-                    cy={centerY - radius + 12}
+                    cx={rootX + 14}
+                    cy={rootY - radius + 14}
                     r={11}
                   />
                   <text
                     className={styles.layerLabel}
-                    x={centerX + 12}
-                    y={centerY - radius + 12}
+                    x={rootX + 14}
+                    y={rootY - radius + 14}
                     textAnchor="middle"
                     dominantBaseline="middle"
                   >
@@ -752,7 +838,7 @@ export function AgentTopology({
               ))}
             </g>
 
-            <g className={styles.graph} transform={rootTransform}>
+            <g className={styles.graph}>
               <g className={styles.edges} aria-hidden="true">
                 {layout.nodes.map((node) => {
                   if (!node.parentId) return null;
@@ -771,8 +857,8 @@ export function AgentTopology({
                       d={edgePath(
                         parent,
                         node,
-                        centerX,
-                        centerY,
+                        rootX,
+                        rootY,
                         layout.horizontalScale,
                       )}
                       className={`${styles.edge}${
@@ -838,6 +924,7 @@ export function AgentTopology({
                           current === agent.id ? null : current,
                         )
                       }
+                      data-agent-node=""
                     >
                       <title>{accessibleLabel}</title>
                       <circle
@@ -902,6 +989,7 @@ export function AgentTopology({
                   );
                 })}
               </g>
+            </g>
             </g>
           </svg>
         ) : (

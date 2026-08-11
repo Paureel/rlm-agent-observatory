@@ -49,3 +49,6 @@ yarn-error.log*
 *.tsbuildinfo
 /docs/live-prime-validation-output.txt
 /docs/live-prime-validation-error.txt
+
+# local Observatory project exports may contain prompts and tool payloads
+*.rlmobservatory.json
