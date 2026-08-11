@@ -7,7 +7,7 @@
 <h1 align="center">RLM Agent Observatory</h1>
 
 <p align="center">
-  Real-time observability and replay for deeply recursive Prime Agent runs, designed to expand to similar agent frameworks.
+  Inspect deep and wide recursive agent swarms, replay every run, and visualize learned knowledge in real time. Built for Prime Agent today, with more frameworks next.
 </p>
 
 <p align="center">
