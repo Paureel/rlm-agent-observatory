@@ -1,0 +1,33 @@
+{
+  "name": "rlm-agent-blueprint-designer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone visual planner for Codex agent and subagent topologies.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite --host 127.0.0.1 --port 4317",
+    "dev:server": "node server.mjs",
+    "build": "tsc -b && vite build",
+    "start": "node server.mjs --serve",
+    "test": "tsx --test tests/*.test.ts tests/*.test.mjs",
+    "verify": "npm run test && npm run build"
+  },
+  "dependencies": {
+    "@openai/codex": "^0.147.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.0.2",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3",
+    "vite": "^8.2.1"
+  }
+}

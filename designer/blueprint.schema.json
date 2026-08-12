@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RLM Agent Blueprint",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "problem", "strategy", "constraints", "nodes", "handoff"],
+  "properties": {
+    "schema": { "type": "string", "const": "rlm-agent-blueprint@1" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "problem": { "type": "string", "minLength": 10, "maxLength": 8000 },
+    "strategy": { "type": "string", "minLength": 1, "maxLength": 1200 },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxDepth", "maxAgents", "maxConcurrency", "tokenBudget", "timeBudgetMinutes", "defaultModel", "defaultReasoningEffort"],
+      "properties": {
+        "maxDepth": { "type": "integer", "minimum": 1, "maximum": 2000 },
+        "maxAgents": { "type": "integer", "minimum": 1, "maximum": 250000 },
+        "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "tokenBudget": { "type": "integer", "minimum": 1000, "maximum": 10000000 },
+        "timeBudgetMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "defaultModel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "defaultReasoningEffort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "inherit"] }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 250000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "parentId", "name", "role", "objective", "instructions", "allocation", "model", "constraints", "dependsOn"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "parentId": { "type": ["string", "null"] },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "role": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "objective": { "type": "string", "minLength": 1, "maxLength": 1200 },
+          "instructions": { "type": "string", "minLength": 1, "maxLength": 4000 },
+          "allocation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mode", "minInstances", "maxInstances", "spawnWhen", "stopWhen"],
+            "properties": {
+              "mode": { "type": "string", "enum": ["fixed", "dynamic"] },
+              "minInstances": { "type": "integer", "minimum": 0, "maximum": 10000 },
+              "maxInstances": { "type": "integer", "minimum": 1, "maximum": 10000 },
+              "spawnWhen": { "type": "string", "maxLength": 600 },
+              "stopWhen": { "type": "string", "minLength": 1, "maxLength": 600 }
+            }
+          },
+          "model": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reasoningEffort"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "reasoningEffort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "inherit"] }
+            }
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["maxChildren", "maxTokens", "timeoutMinutes", "allowedTools", "requiredOutputs"],
+            "properties": {
+              "maxChildren": { "type": "integer", "minimum": 0, "maximum": 10000 },
+              "maxTokens": { "type": "integer", "minimum": 100, "maximum": 1000000 },
+              "timeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+              "allowedTools": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 80 } },
+              "requiredOutputs": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 160 } }
+            }
+          },
+          "dependsOn": { "type": "array", "maxItems": 10000, "items": { "type": "string" } }
+        }
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["synthesisNodeId", "completionPolicy", "artifactFormat"],
+      "properties": {
+        "synthesisNodeId": { "type": "string" },
+        "completionPolicy": { "type": "string", "enum": ["all-required", "quorum", "root-decides"] },
+        "artifactFormat": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    }
+  }
+}

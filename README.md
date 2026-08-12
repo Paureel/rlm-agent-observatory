@@ -22,6 +22,18 @@
 
 RLM Agent Observatory turns [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent)’s public daemon stream into one unified operational view: circular topology, synchronized execution history, structured activity, per-agent transcript output, causal inspection, durable knowledge, and complete project save/load. It currently works with Prime Agent only, with support for other recursive-agent frameworks planned.
 
+## Design a run before launch
+
+[`designer/`](designer/) contains Agent Blueprint Designer, a separate application that launches independently from the observatory. Describe a problem, let the local Codex CLI draft an agent/subagent topology, edit fixed and dynamic allocation constraints visually, and export a versioned `.rlm-blueprint.json` launch contract for future runtime integration.
+
+```bash
+cd designer
+npm install
+npm run dev
+```
+
+Its virtual canvas supports thousand-level depth and hundreds of sibling branches through viewport culling and semantic zoom. The designer and observatory share no UI runtime or stored state; their only planned handoff is the validated blueprint file.
+
 ## What you can inspect
 
 - Recursive topology that remains legible across wide fan-out and deep nesting.

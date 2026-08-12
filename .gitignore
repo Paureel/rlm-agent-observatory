@@ -2,6 +2,7 @@
 
 # dependencies
 /node_modules
+/designer/node_modules
 /.pnp
 .pnp.*
 .yarn/*
@@ -36,6 +37,7 @@ yarn-error.log*
 .vercel
 
 /dist/
+/designer/dist/
 /outputs/
 /work/
 
@@ -52,3 +54,4 @@ yarn-error.log*
 
 # local Observatory project exports may contain prompts and tool payloads
 *.rlmobservatory.json
+*.rlm-blueprint.json
