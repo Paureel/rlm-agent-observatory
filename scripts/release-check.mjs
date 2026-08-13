@@ -5,11 +5,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const port = Number(process.env.RLM_OBSERVATORY_RELEASE_PORT ?? 4397);
+const port = Number(process.env.RECURSOPUS_RELEASE_PORT ?? process.env.RLM_OBSERVATORY_RELEASE_PORT ?? 4397);
 const origin = `http://127.0.0.1:${port}`;
 const entrypoint = resolve(root, "scripts/start-production.mjs");
 
-if (!Number.isInteger(port) || port < 1024 || port > 65_535) throw new Error("RLM_OBSERVATORY_RELEASE_PORT must be an unprivileged TCP port.");
+if (!Number.isInteger(port) || port < 1024 || port > 65_535) throw new Error("RECURSOPUS_RELEASE_PORT must be an unprivileged TCP port.");
 if (!existsSync(resolve(root, "dist/server/index.js"))) throw new Error("Production output is missing. Run `npm run build` first.");
 
 const child = spawn(process.execPath, [entrypoint], {
@@ -52,9 +52,9 @@ async function verify() {
     health.json(),
     notice.text(),
   ]);
-  assert.match(overviewHtml, /RLM AGENT OBSERVATORY/);
+  assert.match(overviewHtml, /RECURSOPUS/);
   assert.match(knowledgeHtml, /KNOWLEDGE MAP/);
-  assert.deepEqual(healthJson, { status: "ok", service: "rlm-agent-observatory", version: "1.0.0", persistence: "browser-indexeddb" });
+  assert.deepEqual(healthJson, { status: "ok", service: "recursopus", version: "1.0.0", persistence: "browser-indexeddb" });
   assert.match(noticeText, /MIT License/);
   assert.match(overview.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   assert.equal(overview.headers.get("x-frame-options"), "DENY");

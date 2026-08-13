@@ -31,6 +31,17 @@ export interface DashboardAgent {
   depth: number;
   kind: "root" | "subagent";
   label: string;
+  /** Durable human-readable role, preserved when a reconnect only reports a generic label. */
+  role?: string;
+  /** Latest safe task recap from the runtime, not the raw private assignment prompt. */
+  task?: string;
+  /** Stable daemon-visible session name when Prime publishes one. */
+  sessionName?: string;
+  registeredAt?: string;
+  lastSeenAt?: string;
+  identitySource?: "root" | "session_name" | "assignment" | "runtime";
+  workerState?: "starting" | "ready" | "recovering" | "failed";
+  diagnostics?: Array<{ severity: "info" | "warning" | "error"; message: string }>;
   lifecycle: "draft" | "live" | "archived" | "unknown";
   childStatus?: "queued" | "running" | "done" | "error" | "cancelled";
   model?: { provider?: string; id: string; selector?: string };
@@ -171,8 +182,21 @@ export interface DashboardUsage {
   contextPercent?: number;
 }
 
+export interface DashboardRunControl {
+  schema: "recursopus-run-state@1";
+  runId: string;
+  observedAt: string;
+  /** Validated controller manifest: topology, phases, harness digests and artifact hashes. */
+  manifest: Json;
+}
+
 export interface DashboardSnapshot {
   rootAgentId: string;
+  /** Authoritative live-pool membership at the latest daemon snapshot. */
+  currentAgentIds?: string[];
+  /** Whether historical entities include a locally persisted bridge journal. */
+  historySource?: "live_observer" | "live_and_persisted";
+  runControl?: DashboardRunControl;
   agents: DashboardAgent[];
   statuses: DashboardStatus[];
   /** Durable status transitions observed during this bridge/run lifetime. */
@@ -306,6 +330,13 @@ function isAgent(value: unknown): value is DashboardAgent {
       isId(model.id) &&
       isOptional(model.provider, isString) &&
       isOptional(model.selector, isString));
+  const validDiagnostics = value.diagnostics === undefined || (
+    Array.isArray(value.diagnostics) && value.diagnostics.every((diagnostic) =>
+      isRecord(diagnostic)
+      && isOneOf(diagnostic.severity, ["info", "warning", "error"])
+      && isString(diagnostic.message)
+    )
+  );
 
   return (
     isId(value.id) &&
@@ -316,6 +347,18 @@ function isAgent(value: unknown): value is DashboardAgent {
     isNonNegativeInteger(value.depth) &&
     isOneOf(value.kind, ["root", "subagent"]) &&
     isString(value.label) &&
+    isOptional(value.role, isString) &&
+    isOptional(value.task, isString) &&
+    isOptional(value.sessionName, isString) &&
+    isOptional(value.registeredAt, isTimestamp) &&
+    isOptional(value.lastSeenAt, isTimestamp) &&
+    isOptional(value.identitySource, (input): input is NonNullable<DashboardAgent["identitySource"]> =>
+      isOneOf(input, ["root", "session_name", "assignment", "runtime"]),
+    ) &&
+    isOptional(value.workerState, (input): input is NonNullable<DashboardAgent["workerState"]> =>
+      isOneOf(input, ["starting", "ready", "recovering", "failed"]),
+    ) &&
+    validDiagnostics &&
     isOneOf(value.lifecycle, ["draft", "live", "archived", "unknown"]) &&
     isOptional(value.childStatus, (input): input is DashboardAgent["childStatus"] =>
       isOneOf(input, ["queued", "running", "done", "error", "cancelled"]),
@@ -463,6 +506,57 @@ export function dashboardAgentKey(agent: Pick<DashboardAgent, "id">): string {
   return agent.id;
 }
 
+function isJson(value: unknown, depth = 0): value is Json {
+  if (depth > 64) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.length <= 100_000 && value.every((entry) => isJson(entry, depth + 1));
+  if (!isRecord(value) || Object.keys(value).length > 100_000) return false;
+  return Object.entries(value).every(([key, entry]) => key.length <= 4_096 && isJson(entry, depth + 1));
+}
+
+function isRunControl(value: unknown): value is DashboardRunControl {
+  return isRecord(value)
+    && value.schema === "recursopus-run-state@1"
+    && isId(value.runId)
+    && isString(value.observedAt)
+    && !Number.isNaN(Date.parse(value.observedAt))
+    && isJson(value.manifest);
+}
+
+function isGenericAgentLabel(value: string | undefined): boolean {
+  return !value || /^(?:subagent\s+\d+|child agent|prime agent root)$/i.test(value);
+}
+
+/**
+ * Reconnect snapshots can temporarily lose the daemon's human-readable role or
+ * recap. Keep the durable identity fields while always accepting newer runtime
+ * lifecycle/model/lease state.
+ */
+export function mergeDashboardAgent(
+  current: DashboardAgent | undefined,
+  next: DashboardAgent,
+): DashboardAgent {
+  if (!current) return next;
+  const keepCurrentLabel = isGenericAgentLabel(next.label) && !isGenericAgentLabel(current.label);
+  const registeredAt = [current.registeredAt, next.registeredAt]
+    .filter((value): value is string => Boolean(value))
+    .sort((left, right) => Date.parse(left) - Date.parse(right))[0];
+  return {
+    ...current,
+    ...next,
+    label: keepCurrentLabel ? current.label : next.label,
+    role: next.role ?? current.role,
+    task: next.task ?? current.task,
+    sessionName: next.sessionName ?? current.sessionName,
+    registeredAt,
+    lastSeenAt: next.lastSeenAt ?? current.lastSeenAt,
+    identitySource: next.identitySource ?? current.identitySource,
+    workerState: next.workerState ?? current.workerState,
+    diagnostics: next.diagnostics ?? current.diagnostics,
+  };
+}
+
 export function dashboardStatusKey(
   status: Pick<DashboardStatus, "agentId">,
 ): string {
@@ -529,6 +623,11 @@ function isSnapshot(value: unknown): value is DashboardSnapshot {
     !isId(value.rootAgentId) ||
     !Array.isArray(value.agents) ||
     !value.agents.every(isAgent) ||
+    (value.currentAgentIds !== undefined &&
+      (!Array.isArray(value.currentAgentIds) || !value.currentAgentIds.every(isId))) ||
+    (value.historySource !== undefined &&
+      !isOneOf(value.historySource, ["live_observer", "live_and_persisted"])) ||
+    (value.runControl !== undefined && !isRunControl(value.runControl)) ||
     !Array.isArray(value.statuses) ||
     !value.statuses.every(isStatus) ||
     (value.statusHistory !== undefined &&
@@ -549,6 +648,8 @@ function isSnapshot(value: unknown): value is DashboardSnapshot {
 
   return (
     value.agents.some((agent) => agent.id === value.rootAgentId) &&
+    (value.currentAgentIds === undefined ||
+      new Set(value.currentAgentIds).size === value.currentAgentIds.length) &&
     hasUniqueKeys(value.agents, dashboardAgentKey) &&
     hasUniqueKeys(value.statuses, dashboardStatusKey) &&
     (value.statusHistory === undefined ||
@@ -756,13 +857,48 @@ function replaceByKey<T>(
   key: (item: T) => string,
 ): T[] {
   const incomingKey = key(incoming);
-  const index = items.findIndex((item) => key(item) === incomingKey);
-  if (index < 0) return [...items, incoming];
+  const indexByKey = keyedArrayIndexes.get(items) ?? new Map(
+    items.map((item, index) => [key(item), index]),
+  );
+  keyedArrayIndexes.set(items, indexByKey);
+  const index = indexByKey.get(incomingKey) ?? -1;
+  if (index < 0) {
+    const next = [...items, incoming];
+    const nextIndex = new Map(indexByKey);
+    nextIndex.set(incomingKey, next.length - 1);
+    keyedArrayIndexes.set(next, nextIndex);
+    return next;
+  }
   if (items[index] === incoming) return items.slice();
 
   const next = items.slice();
   next[index] = incoming;
+  keyedArrayIndexes.set(next, indexByKey);
   return next;
+}
+
+const keyedArrayIndexes = new WeakMap<readonly unknown[], Map<string, number>>();
+
+function mergeByKey<T>(
+  previous: readonly T[],
+  incoming: readonly T[],
+  key: (item: T) => string,
+  merge: (current: T | undefined, next: T) => T = (_current, next) => next,
+): T[] {
+  const merged = previous.slice();
+  const indexByKey = new Map(merged.map((item, index) => [key(item), index]));
+  for (const item of incoming) {
+    const itemKey = key(item);
+    const index = indexByKey.get(itemKey);
+    if (index === undefined) {
+      indexByKey.set(itemKey, merged.length);
+      merged.push(merge(undefined, item));
+    } else {
+      merged[index] = merge(merged[index], item);
+    }
+  }
+  keyedArrayIndexes.set(merged, indexByKey);
+  return merged;
 }
 
 function upsertMessage(
@@ -770,7 +906,11 @@ function upsertMessage(
   incoming: DashboardMessage,
 ): DashboardMessage[] {
   const key = dashboardMessageKey(incoming);
-  const current = messages.find((message) => dashboardMessageKey(message) === key);
+  const current = messages[
+    (keyedArrayIndexes.get(messages) ?? new Map(
+      messages.map((message, index) => [dashboardMessageKey(message), index]),
+    )).get(key) ?? -1
+  ];
   if (current?.phase === "final" && incoming.phase === "partial") {
     return messages.slice();
   }
@@ -782,7 +922,11 @@ function upsertTool(
   incoming: DashboardToolRun,
 ): DashboardToolRun[] {
   const key = dashboardToolKey(incoming);
-  const current = tools.find((tool) => dashboardToolKey(tool) === key);
+  const current = tools[
+    (keyedArrayIndexes.get(tools) ?? new Map(
+      tools.map((tool, index) => [dashboardToolKey(tool), index]),
+    )).get(key) ?? -1
+  ];
   const currentIsFinal = current?.phase === "succeeded" || current?.phase === "failed";
   const incomingIsPartial = incoming.phase === "queued" || incoming.phase === "running";
   if (currentIsFinal && incomingIsPartial) return tools.slice();
@@ -797,7 +941,29 @@ function upsertTool(
   return replaceByKey(tools, merged, dashboardToolKey);
 }
 
-const RETAINED_STATUS_OBSERVATIONS = 50_000;
+export const PRIME_TELEMETRY_RETENTION = {
+  messages: 25_000,
+  statusObservations: 100_000,
+  tools: 25_000,
+} as const;
+
+function retainLatestPerAgent<T extends { agentId: string }>(
+  items: readonly T[],
+  recentLimit: number,
+): T[] {
+  if (items.length <= recentLimit) return items.slice();
+  const keep = new Set<number>();
+  const seenAgents = new Set<string>();
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (!seenAgents.has(item.agentId)) {
+      seenAgents.add(item.agentId);
+      keep.add(index);
+    }
+    if (index >= items.length - recentLimit) keep.add(index);
+  }
+  return items.filter((_item, index) => keep.has(index));
+}
 
 function upsertStatusHistory(
   history: readonly DashboardStatus[] | undefined,
@@ -808,8 +974,8 @@ function upsertStatusHistory(
     incoming,
     dashboardStatusHistoryKey,
   );
-  return next.length > RETAINED_STATUS_OBSERVATIONS
-    ? next.slice(-RETAINED_STATUS_OBSERVATIONS)
+  return next.length > PRIME_TELEMETRY_RETENTION.statusObservations
+    ? retainLatestPerAgent(next, PRIME_TELEMETRY_RETENTION.statusObservations)
     : next;
 }
 
@@ -818,8 +984,11 @@ export function mergeDashboardSnapshotHistory(
   previous: DashboardSnapshot,
   incoming: DashboardSnapshot,
 ): DashboardSnapshot {
+  const previousStatusByAgent = new Map(
+    previous.statuses.map((status) => [status.agentId, status]),
+  );
   const stabilizedStatuses = incoming.statuses.map((status) => {
-    const existing = previous.statuses.find((item) => item.agentId === status.agentId);
+    const existing = previousStatusByAgent.get(status.agentId);
     return sameDashboardStatusState(existing, status) ? existing! : status;
   });
   const incomingCurrentByAgent = new Map(
@@ -830,6 +999,7 @@ export function mergeDashboardSnapshotHistory(
   );
 
   let statusHistory = (previous.statusHistory ?? previous.statuses).slice();
+  const replacementObservations: DashboardStatus[] = [];
   for (const observation of incoming.statusHistory ?? incoming.statuses) {
     const incomingCurrent = incomingCurrentByAgent.get(observation.agentId);
     const stabilized = stabilizedByAgent.get(observation.agentId);
@@ -839,33 +1009,67 @@ export function mergeDashboardSnapshotHistory(
       dashboardStatusHistoryKey(observation) === dashboardStatusHistoryKey(incomingCurrent) &&
       stabilized !== incomingCurrent,
     );
-    statusHistory = upsertStatusHistory(
-      statusHistory,
+    replacementObservations.push(
       isReplacementBootstrap ? stabilized! : observation,
     );
   }
-  for (const status of stabilizedStatuses) {
-    statusHistory = upsertStatusHistory(statusHistory, status);
-  }
+  statusHistory = mergeByKey(
+    statusHistory,
+    replacementObservations,
+    dashboardStatusHistoryKey,
+  );
+  statusHistory = mergeByKey(
+    statusHistory,
+    stabilizedStatuses,
+    dashboardStatusHistoryKey,
+  );
+  statusHistory = retainLatestPerAgent(
+    statusHistory,
+    PRIME_TELEMETRY_RETENTION.statusObservations,
+  );
 
-  let agents = previous.agents.slice();
-  for (const agent of incoming.agents) {
-    agents = replaceByKey(agents, agent, dashboardAgentKey);
-  }
-  let messages = previous.messages.slice();
-  for (const message of incoming.messages) messages = upsertMessage(messages, message);
+  const agents = mergeByKey(previous.agents, incoming.agents, dashboardAgentKey, mergeDashboardAgent);
+  const messages = retainLatestPerAgent(
+    mergeByKey(
+      previous.messages,
+      incoming.messages,
+      dashboardMessageKey,
+      (current, next) => current?.phase === "final" && next.phase === "partial"
+        ? current
+        : next,
+    ),
+    PRIME_TELEMETRY_RETENTION.messages,
+  );
   // A replacement snapshot is the authoritative set of currently open tool
   // calls. Drop a prior queued/running observation when it disappears instead
   // of carrying stale work forward forever. Completed tool history remains.
   const incomingToolKeys = new Set(incoming.tools.map(dashboardToolKey));
-  let tools = previous.tools.filter((tool) =>
+  const retainedTools = previous.tools.filter((tool) =>
     incomingToolKeys.has(dashboardToolKey(tool)) ||
     (tool.phase !== "queued" && tool.phase !== "running")
   );
-  for (const tool of incoming.tools) tools = upsertTool(tools, tool);
+  const tools = retainLatestPerAgent(
+    mergeByKey(retainedTools, incoming.tools, dashboardToolKey, (current, next) =>
+      current
+        ? {
+            ...current,
+            ...next,
+            startedAt: next.startedAt ?? current.startedAt,
+            endedAt: next.endedAt ?? current.endedAt,
+          }
+        : next,
+    ),
+    PRIME_TELEMETRY_RETENTION.tools,
+  );
   return {
     ...incoming,
     agents,
+    currentAgentIds: incoming.currentAgentIds ?? incoming.agents.map((agent) => agent.id),
+    historySource:
+      previous.historySource === "live_and_persisted" || incoming.historySource === "live_and_persisted"
+        ? "live_and_persisted"
+        : "live_observer",
+    runControl: incoming.runControl ?? previous.runControl,
     statuses: stabilizedStatuses,
     statusHistory,
     messages,
@@ -886,7 +1090,15 @@ function payloadSnapshot(
     case "agent.upsert":
       return {
         ...snapshot,
-        agents: replaceByKey(snapshot.agents, payload.agent, dashboardAgentKey),
+        currentAgentIds: Array.from(new Set([...(snapshot.currentAgentIds ?? snapshot.agents.map((agent) => agent.id)), payload.agent.id])),
+        agents: replaceByKey(
+          snapshot.agents,
+          mergeDashboardAgent(
+            snapshot.agents.find((agent) => dashboardAgentKey(agent) === dashboardAgentKey(payload.agent)),
+            payload.agent,
+          ),
+          dashboardAgentKey,
+        ),
       };
     case "status.upsert":
       if (
@@ -905,12 +1117,18 @@ function payloadSnapshot(
     case "message.upsert":
       return {
         ...snapshot,
-        messages: upsertMessage(snapshot.messages, payload.message),
+        messages: retainLatestPerAgent(
+          upsertMessage(snapshot.messages, payload.message),
+          PRIME_TELEMETRY_RETENTION.messages,
+        ),
       };
     case "tool.upsert":
       return {
         ...snapshot,
-        tools: upsertTool(snapshot.tools, payload.tool),
+        tools: retainLatestPerAgent(
+          upsertTool(snapshot.tools, payload.tool),
+          PRIME_TELEMETRY_RETENTION.tools,
+        ),
       };
     case "task.upsert":
       return {
@@ -935,6 +1153,8 @@ function payloadSnapshot(
       };
       return {
         ...snapshot,
+        currentAgentIds: (snapshot.currentAgentIds ?? snapshot.agents.map((agent) => agent.id))
+          .filter((agentId) => agentId !== payload.agentId),
         statuses: replaceByKey(snapshot.statuses, status, dashboardStatusKey),
         statusHistory: upsertStatusHistory(snapshot.statusHistory ?? snapshot.statuses, status),
       };

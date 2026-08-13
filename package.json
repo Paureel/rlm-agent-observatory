@@ -1,21 +1,24 @@
 {
-  "name": "rlm-agent-observatory",
+  "name": "recursopus",
   "version": "1.0.0",
-  "description": "A standalone, real-time observability and replay interface for deeply recursive Prime Agent runs.",
+  "description": "Inspect deep and wide recursive agent swarms, replay every run, and visualize learned knowledge in real time. Built for Prime Agent, with more frameworks planned.",
   "private": true,
   "license": "MIT",
   "author": "Aurél Prósz",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Paureel/rlm-agent-observatory.git"
+    "url": "git+https://github.com/Paureel/recursopus.git"
   },
   "bugs": {
-    "url": "https://github.com/Paureel/rlm-agent-observatory/issues"
+    "url": "https://github.com/Paureel/recursopus/issues"
   },
-  "homepage": "https://github.com/Paureel/rlm-agent-observatory#readme",
+  "homepage": "https://github.com/Paureel/recursopus#readme",
   "keywords": [
     "agent-observability",
+    "recursopus",
     "prime-agent",
+    "recursive-agents",
+    "agent-swarms",
     "recursive-language-models",
     "telemetry",
     "causal-replay"
@@ -26,6 +29,7 @@
   "scripts": {
     "postinstall": "node scripts/setup-prime-agent.mjs",
     "setup:prime": "node scripts/setup-prime-agent.mjs",
+    "configure:prime-oauth": "node scripts/configure-prime-oauth.mjs",
     "doctor": "node scripts/doctor.mjs",
     "check:boundary": "node scripts/check-upstream-boundary.mjs",
     "dev": "vinext dev -H 127.0.0.1 -p 3000",
@@ -33,10 +37,12 @@
     "start": "node scripts/start-production.mjs",
     "typecheck": "tsc --noEmit --pretty false",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
-    "test:unit": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/workspace-state.test.ts",
+    "test:unit": "node --test scripts/configure-prime-oauth.test.mjs && node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/workspace-state.test.ts scripts/scalability.test.tsx scripts/agent-pool-health.test.ts scripts/run-controller.test.ts scripts/run-controller-chaos.test.ts",
     "telemetry:bridge": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/prime-daemon-bridge.ts",
     "telemetry:test": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/prime-daemon-bridge.test.ts",
     "telemetry:run": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/start-observable-prime-run.ts",
+    "run": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/recursopus-run.ts",
+    "runtime:clean": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/clean-runtime.ts",
     "lint": "eslint app scripts tests *.config.* --max-warnings=0",
     "release:check": "node scripts/release-check.mjs",
     "verify": "npm run check:boundary && npm run typecheck && npm run lint && npm run test:unit && npm run telemetry:test && npm test && npm run release:check"
@@ -60,6 +66,7 @@
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "16.4.0",
     "react-server-dom-webpack": "19.2.6",
+    "strip-json-comments": "3.1.1",
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",

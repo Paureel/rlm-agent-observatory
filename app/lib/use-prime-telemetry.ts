@@ -152,6 +152,13 @@ export function isLoopbackPrimeTelemetryUrl(
   return resolvePrimeTelemetryUrl(input, baseUrl).ok;
 }
 
+export function telemetryUrlForRoot(input: string, rootSessionId: string): string {
+  const url = new URL(input);
+  if (url.searchParams.get("root") === rootSessionId) return url.href;
+  url.searchParams.set("root", rootSessionId);
+  return url.href;
+}
+
 interface SimulationProjection {
   state: PrimeTelemetryState;
   errors: string[];
@@ -426,6 +433,15 @@ export function usePrimeTelemetry(
             scheduleReconnect(true);
           }
           return;
+        }
+
+        if (typeof window !== "undefined") {
+          const correctedTelemetryUrl = telemetryUrlForRoot(resolved.url, decoded.value.rootSessionId);
+          if (correctedTelemetryUrl !== resolved.url) {
+            const page = new URL(window.location.href);
+            page.searchParams.set("telemetry", correctedTelemetryUrl);
+            window.history.replaceState(window.history.state, "", page);
+          }
         }
 
         consecutiveValidationErrors = 0;

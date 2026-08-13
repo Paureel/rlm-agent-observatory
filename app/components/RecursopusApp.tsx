@@ -3,7 +3,7 @@
 import { Dashboard } from "./Dashboard";
 import { KnowledgeDashboard } from "./KnowledgeDashboard";
 import { type AppSurface, UnifiedProjectProvider, useUnifiedProject } from "./UnifiedProjectContext";
-import styles from "./RlmAgentObservatoryApp.module.css";
+import styles from "./RecursopusApp.module.css";
 
 function UnifiedSurfaces() {
   const { activeSurface } = useUnifiedProject();
@@ -15,8 +15,8 @@ function UnifiedSurfaces() {
   );
 }
 
-export function RlmAgentObservatoryApp({ initialSurface = "overview" }: { initialSurface?: AppSurface }) {
+export function RecursopusApp({ initialSurface = "overview" }: { initialSurface?: AppSurface }) {
   return <UnifiedProjectProvider initialSurface={initialSurface}><UnifiedSurfaces /></UnifiedProjectProvider>;
 }
 
-export default RlmAgentObservatoryApp;
+export default RecursopusApp;

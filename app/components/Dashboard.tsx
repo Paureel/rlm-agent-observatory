@@ -9,6 +9,7 @@ import ExecutionTimeline, {
   type ExecutionTimelineEvent,
 } from "./ExecutionTimeline";
 import AgentTopology from "./AgentTopology";
+import AgentPoolHealthPanel from "./AgentPoolHealthPanel";
 import {
   activitySeed,
   agentById,
@@ -30,7 +31,8 @@ import {
 } from "../lib/telemetry-projection";
 import WorkspaceStateVault from "./WorkspaceStateVault";
 import { useUnifiedProject } from "./UnifiedProjectContext";
-import RlmAgentObservatoryBrand from "./RlmAgentObservatoryBrand";
+import RecursopusBrand from "./RecursopusBrand";
+import { deriveAgentPoolHealth } from "../lib/agent-pool-health";
 
 const statusLabel = {
   working: "Working",
@@ -302,6 +304,21 @@ function activityDetail(event: TelemetryActivityEvent) {
   return event.outputSummary ?? event.argumentSummary ?? event.semanticKind;
 }
 
+function spanAtTime(
+  spans: readonly TelemetryTimelineSpan[],
+  time: number,
+): TelemetryTimelineSpan | null {
+  for (let index = spans.length - 1; index >= 0; index -= 1) {
+    const span = spans[index];
+    if (span.start.epochMs === null || span.start.epochMs > time) continue;
+    const active =
+      span.end.knowledge === "open" ||
+      (span.end.epochMs !== null && span.end.epochMs >= time);
+    if (active) return span;
+  }
+  return null;
+}
+
 function safeTelemetryLocator(value: string | null) {
   if (!value) return null;
   try {
@@ -388,11 +405,14 @@ export function Dashboard() {
   const [elapsed, setElapsed] = useState(787);
   const [query, setQuery] = useState("");
   const [activeTab, setActiveTab] = useState<InspectorTab>("overview");
+  const [topologyView, setTopologyView] = useState<"map" | "health">("map");
   const [investigationTime, setInvestigationTime] = useState<number | null>(null);
   const [investigationLabel, setInvestigationLabel] = useState<string | null>(null);
   const [investigationEventId, setInvestigationEventId] = useState<string | null>(null);
   const [outputAutoFollow, setOutputAutoFollow] = useState(true);
   const [outputUnseenCount, setOutputUnseenCount] = useState(0);
+  const [outputWindow, setOutputWindow] = useState({ agentId: "", limit: 500 });
+  const [healthNow, setHealthNow] = useState(() => Date.now());
   const restoredProjectRef = useRef<string | null>(null);
   const outputScrollRef = useRef<HTMLDivElement | null>(null);
   const outputAutoFollowRef = useRef(true);
@@ -426,22 +446,72 @@ export function Dashboard() {
       ? loadedRunState?.telemetryState?.snapshot != null
       : telemetry.isDaemonData && telemetry.state.snapshot !== null
   );
+  const savedHealthObservedAt = loadedRunState?.source.observedAt ?? loadedProject?.payload.capturedAt ?? null;
+  const agentPoolHealth = useMemo(() => {
+    const snapshot = effectiveTelemetryState.snapshot;
+    if (!snapshot) return null;
+    const observedAt = isSavedReplay
+      ? savedHealthObservedAt ?? new Date(healthNow).toISOString()
+      : new Date(healthNow).toISOString();
+    return deriveAgentPoolHealth(snapshot, observedAt);
+  }, [effectiveTelemetryState.snapshot, healthNow, isSavedReplay, savedHealthObservedAt]);
   const daemonNodes = useMemo(
     () => telemetryProjection?.agentNodes ?? [],
     [telemetryProjection],
   );
+  const daemonNodeById = useMemo(
+    () => new Map(daemonNodes.map((node) => [node.id, node])),
+    [daemonNodes],
+  );
+  const daemonChildrenByParent = useMemo(() => {
+    const grouped = new Map<string, TelemetryAgentNode[]>();
+    for (const node of daemonNodes) {
+      if (!node.parentAgentId) continue;
+      const children = grouped.get(node.parentAgentId) ?? [];
+      children.push(node);
+      grouped.set(node.parentAgentId, children);
+    }
+    return grouped;
+  }, [daemonNodes]);
+  const daemonSpansByAgent = useMemo(() => {
+    const grouped = new Map<string, TelemetryTimelineSpan[]>();
+    for (const span of telemetryProjection?.timelineSpans ?? []) {
+      const spans = grouped.get(span.agentId) ?? [];
+      spans.push(span);
+      grouped.set(span.agentId, spans);
+    }
+    return grouped;
+  }, [telemetryProjection]);
+  const daemonSpanBySourceKey = useMemo(
+    () => new Map(
+      (telemetryProjection?.timelineSpans ?? []).map((span) => [span.sourceKey, span]),
+    ),
+    [telemetryProjection],
+  );
+  const daemonActivitiesByAgent = useMemo(() => {
+    const grouped = new Map<string, TelemetryActivityEvent[]>();
+    for (const event of telemetryProjection?.activityEvents ?? []) {
+      const events = grouped.get(event.agentId) ?? [];
+      events.push(event);
+      grouped.set(event.agentId, events);
+    }
+    return grouped;
+  }, [telemetryProjection]);
+  const daemonMessagesByAgent = useMemo(() => {
+    const grouped = new Map<string, DashboardMessage[]>();
+    for (const message of effectiveTelemetryState.snapshot?.messages ?? []) {
+      const messages = grouped.get(message.agentId) ?? [];
+      messages.push(message);
+      grouped.set(message.agentId, messages);
+    }
+    return grouped;
+  }, [effectiveTelemetryState.snapshot?.messages]);
   const daemonRootId = telemetryProjection?.metadata.rootAgentId ?? "";
   const daemonTopologyAgents = useMemo(() => daemonNodes.map((node) => {
     const usage = selectUsage(node);
     const historicalSpan = investigationTime === null
       ? null
-      : telemetryProjection?.timelineSpans
-          .filter((span) => {
-            if (span.agentId !== node.id || span.start.epochMs === null) return false;
-            const endsAfterCursor = span.end.knowledge === "open" || (span.end.epochMs !== null && span.end.epochMs >= investigationTime);
-            return span.start.epochMs <= investigationTime && endsAfterCursor;
-          })
-          .sort((left, right) => (right.start.epochMs ?? 0) - (left.start.epochMs ?? 0))[0] ?? null;
+      : spanAtTime(daemonSpansByAgent.get(node.id) ?? [], investigationTime);
     const historicalStatus = historicalSpan
       ? activityStatus[timelineTypeFromSpan(historicalSpan)]
       : "idle" as const;
@@ -449,7 +519,7 @@ export function Dashboard() {
       id: node.id,
       parentId: node.parentAgentId,
       name: node.label,
-      role: node.kind === "root" ? "Root agent" : "Subagent",
+      role: node.role ?? (node.kind === "root" ? "Root agent" : "Subagent"),
       status: investigationTime === null ? statusFromMode(node.currentStatus.mode) : historicalStatus,
       activity: investigationTime === null
         ? titleFromMode(node.currentStatus.mode)
@@ -458,9 +528,13 @@ export function Dashboard() {
       tokens: usageTokens(usage) ?? undefined,
       started: node.currentStatus.since.iso ?? undefined,
     };
-  }), [daemonNodes, investigationTime, telemetryProjection]);
+  }), [daemonNodes, daemonSpansByAgent, investigationTime]);
+  const daemonTopologyAgentById = useMemo(
+    () => new Map(daemonTopologyAgents.map((agent) => [agent.id, agent])),
+    [daemonTopologyAgents],
+  );
   const daemonTimelineAgents = useMemo<ExecutionTimelineAgent[]>(() => daemonNodes.map((node) => {
-    const projectedNode = daemonTopologyAgents.find((agent) => agent.id === node.id);
+    const projectedNode = daemonTopologyAgentById.get(node.id);
     return {
       id: node.id,
       name: node.label,
@@ -468,7 +542,7 @@ export function Dashboard() {
       status: statusToTimeline(projectedNode?.status ?? statusFromMode(node.currentStatus.mode)),
       shortLabel: node.depth === 0 ? "P" : `L${node.depth}`,
     };
-  }), [daemonNodes, daemonTopologyAgents]);
+  }), [daemonNodes, daemonTopologyAgentById]);
   const daemonTimelineEvents = useMemo<ExecutionTimelineEvent[]>(() => (
     telemetryProjection?.timelineSpans
       .filter((span) => span.start.epochMs !== null && (span.end.epochMs !== null || span.end.knowledge === "open"))
@@ -505,7 +579,7 @@ export function Dashboard() {
   ), [investigationTime, telemetryProjection]);
   const daemonActiveCount = daemonNodes.filter((node) => !terminalModes.has(node.currentStatus.mode) && node.currentStatus.mode !== "idle" && node.currentStatus.mode !== "unknown").length;
   const daemonSignalCount = daemonNodes.filter((node) => node.currentStatus.mode === "failed").length;
-  const daemonRoot = daemonNodes.find((node) => node.id === daemonRootId) ?? daemonNodes[0];
+  const daemonRoot = daemonNodeById.get(daemonRootId) ?? daemonNodes[0];
   const daemonRootUsage = daemonRoot ? selectUsage(daemonRoot) : null;
   const daemonTokenTotal = usageTokens(daemonRootUsage);
   const telemetryStatusLabel = isSavedReplay ? "SAVED REPLAY" : telemetry.status.toUpperCase();
@@ -516,29 +590,26 @@ export function Dashboard() {
     : hasDaemonProjection
       ? telemetry.status === "live" ? "DAEMON LIVE" : `DAEMON ${telemetry.status.toUpperCase()}`
       : `NO LIVE DATA · ${telemetry.status.toUpperCase()}`;
-  const selectedDaemonNode = daemonNodes.find((node) => node.id === selectedId) ?? daemonRoot ?? null;
+  const selectedDaemonNode = daemonNodeById.get(selectedId) ?? daemonRoot ?? null;
   const selectedDaemonUsage = selectedDaemonNode ? selectUsage(selectedDaemonNode) : null;
   const selectedDaemonChildren = selectedDaemonNode
-    ? daemonNodes.filter((node) => node.parentAgentId === selectedDaemonNode.id)
+    ? daemonChildrenByParent.get(selectedDaemonNode.id) ?? []
     : [];
   const selectedDaemonHistoricalSpan = investigationTime === null || !selectedDaemonNode
     ? null
-    : telemetryProjection?.timelineSpans
-        .filter((span) => {
-          if (span.agentId !== selectedDaemonNode.id || span.start.epochMs === null) return false;
-          const endsAfterCursor = span.end.knowledge === "open" || (span.end.epochMs !== null && span.end.epochMs >= investigationTime);
-          return span.start.epochMs <= investigationTime && endsAfterCursor;
-        })
-        .sort((left, right) => (right.start.epochMs ?? 0) - (left.start.epochMs ?? 0))[0] ?? null;
+    : spanAtTime(
+        daemonSpansByAgent.get(selectedDaemonNode.id) ?? [],
+        investigationTime,
+      );
   const selectedDaemonHistoricalEvidenceKeys = new Set(
     investigationTime === null || !selectedDaemonNode
       ? []
       : [
-          ...(telemetryProjection?.activityEvents ?? [])
-            .filter((event) => event.agentId === selectedDaemonNode.id && event.at.epochMs !== null && event.at.epochMs <= investigationTime)
+          ...(daemonActivitiesByAgent.get(selectedDaemonNode.id) ?? [])
+            .filter((event) => event.at.epochMs !== null && event.at.epochMs <= investigationTime)
             .flatMap((event) => event.evidenceKeys),
-          ...(telemetryProjection?.timelineSpans ?? [])
-            .filter((span) => span.agentId === selectedDaemonNode.id && span.start.epochMs !== null && span.start.epochMs <= investigationTime)
+          ...(daemonSpansByAgent.get(selectedDaemonNode.id) ?? [])
+            .filter((span) => span.start.epochMs !== null && span.start.epochMs <= investigationTime)
             .flatMap((span) => span.evidenceKeys),
         ],
   );
@@ -550,21 +621,32 @@ export function Dashboard() {
     ? effectiveTelemetryState.snapshot?.tasks.filter((task) => task.agentId === selectedDaemonNode?.id) ?? []
     : [];
   const selectedDaemonOutput = useMemo(() => (
-    (effectiveTelemetryState.snapshot?.messages ?? [])
+    (selectedDaemonNode ? daemonMessagesByAgent.get(selectedDaemonNode.id) ?? [] : [])
       .filter((message) => {
-        if (message.agentId !== selectedDaemonNode?.id || !message.text) return false;
+        if (!message.text) return false;
         const at = Date.parse(message.at);
         return investigationTime === null || (Number.isFinite(at) && at <= investigationTime);
       })
       .slice()
       .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
-  ), [effectiveTelemetryState.snapshot?.messages, investigationTime, selectedDaemonNode?.id]);
+  ), [daemonMessagesByAgent, investigationTime, selectedDaemonNode]);
   const selectedDaemonOutputRevision = useMemo(() => {
     const tail = selectedDaemonOutput.at(-1);
     return tail
       ? `${selectedDaemonNode?.id ?? "none"}:${selectedDaemonOutput.length}:${tail.id}:${tail.phase}:${tail.text?.length ?? 0}`
       : `${selectedDaemonNode?.id ?? "none"}:0`;
   }, [selectedDaemonNode?.id, selectedDaemonOutput]);
+  const outputRenderLimit = outputWindow.agentId === selectedDaemonNode?.id
+    ? outputWindow.limit
+    : 500;
+  const visibleSelectedDaemonOutput = useMemo(
+    () => selectedDaemonOutput.slice(-outputRenderLimit),
+    [outputRenderLimit, selectedDaemonOutput],
+  );
+  const hiddenSelectedDaemonOutputCount = Math.max(
+    0,
+    selectedDaemonOutput.length - visibleSelectedDaemonOutput.length,
+  );
   const timelineNow = runStartedAt + elapsed * 1000;
   const activeTimelineNow = hasDaemonProjection ? daemonNow : timelineNow;
   const daemonViewActiveCount = investigationTime === null
@@ -586,8 +668,8 @@ export function Dashboard() {
   const selectedDaemonViewSince = investigationTime === null
     ? selectedDaemonNode?.currentStatus.since.iso ?? "time unknown"
     : selectedDaemonHistoricalSpan?.start.iso ?? `${utcTimeFormatter.format(new Date(investigationTime))} UTC`;
-  const selectedDaemonRelatedSpans = (telemetryProjection?.timelineSpans ?? [])
-    .filter((span) => span.agentId === selectedDaemonNode?.id && span.start.epochMs !== null && (investigationTime === null || span.start.epochMs <= investigationTime))
+  const selectedDaemonRelatedSpans = (selectedDaemonNode ? daemonSpansByAgent.get(selectedDaemonNode.id) ?? [] : [])
+    .filter((span) => span.start.epochMs !== null && (investigationTime === null || span.start.epochMs <= investigationTime))
     .slice()
     .sort((left, right) => (right.start.epochMs ?? 0) - (left.start.epochMs ?? 0))
     .slice(0, 8);
@@ -595,8 +677,7 @@ export function Dashboard() {
     ?? selectedDaemonHistoricalSpan
     ?? selectedDaemonRelatedSpans[0]
     ?? null;
-  const selectedDaemonTraceActivity = (telemetryProjection?.activityEvents ?? []).find((event) =>
-    event.agentId === selectedDaemonNode?.id &&
+  const selectedDaemonTraceActivity = (selectedDaemonNode ? daemonActivitiesByAgent.get(selectedDaemonNode.id) ?? [] : []).find((event) =>
     (event.key === investigationEventId || event.sourceKey === selectedDaemonTraceSpan?.sourceKey),
   ) ?? null;
   const selectedDaemonTraceEvidenceKeys = new Set([
@@ -675,6 +756,12 @@ export function Dashboard() {
     const timer = window.setInterval(() => setElapsed((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
   }, [live]);
+
+  useEffect(() => {
+    if (isSavedReplay) return;
+    const timer = window.setInterval(() => setHealthNow(Date.now()), 10_000);
+    return () => window.clearInterval(timer);
+  }, [isSavedReplay]);
 
   useEffect(() => {
     const agentId = selectedDaemonNode?.id ?? null;
@@ -837,7 +924,7 @@ export function Dashboard() {
   return (
     <div className={styles.appShell}>
       <header className={styles.topbar}>
-        <RlmAgentObservatoryBrand />
+        <RecursopusBrand />
         <div className={styles.runCrumb}>
           <span className={hasDaemonProjection ? styles.liveDot : styles.offlineDot} />
           <b>{hasDaemonProjection ? effectiveTelemetryState.rootSessionId ?? "unknown session" : "NO RUN"}</b>
@@ -937,27 +1024,41 @@ export function Dashboard() {
 
         <section className={styles.topologyPanel}>
           <div className={styles.panelHeader}>
-            <div><span className={styles.sectionIndex}>01</span><b>AGENT TOPOLOGY</b><em>{hasDaemonProjection ? `${daemonNodes.length} NODES · ${Math.max(0, ...daemonNodes.map((node) => node.depth))} LAYERS` : "20 NODES · 5 LAYERS"}</em></div>
+            <div><span className={styles.sectionIndex}>01</span><b>{topologyView === "health" ? "AGENT POOL HEALTH" : "AGENT TOPOLOGY"}</b><em>{topologyView === "health" && agentPoolHealth ? `${agentPoolHealth.counts.plannedRelationships} PLANNED · ${agentPoolHealth.counts.actualRelationships} ACTUAL` : hasDaemonProjection ? `${daemonNodes.length} NODES · ${Math.max(0, ...daemonNodes.map((node) => node.depth))} LAYERS` : "20 NODES · 5 LAYERS"}</em></div>
             <div className={styles.headerControls}>
               <span><i className={styles.workingSwatch} />{hasDaemonProjection ? daemonViewActiveCount : 12} active</span>
               <span><i className={styles.waitingSwatch} />{hasDaemonProjection ? daemonNodes.filter((node) => statusFromMode(node.currentStatus.mode) === "waiting").length : 3} waiting</span>
               <span><i className={styles.errorSwatch} />{hasDaemonProjection ? daemonViewSignalCount : 2} signals</span>
-              <button className={styles.segmentActive}>LIVE MAP</button>
-              <button>DEPENDENCIES</button>
+              <button type="button" className={topologyView === "map" ? styles.segmentActive : undefined} onClick={() => setTopologyView("map")}>LIVE MAP</button>
+              <button type="button" className={topologyView === "health" ? styles.segmentActive : undefined} onClick={() => setTopologyView("health")}>POOL HEALTH</button>
             </div>
           </div>
-          <AgentTopology
-            agents={hasDaemonProjection ? daemonTopologyAgents : viewAgents}
-            rootId={hasDaemonProjection ? daemonRootId : "prime"}
-            selectedId={activeSelectedId}
-            onSelect={setSelectedId}
-            className={styles.embeddedTopology}
-            ariaLabel="Circular Prime Agent topology with five subagent layers"
-          />
+          {topologyView === "map" || !agentPoolHealth ? (
+            <AgentTopology
+              agents={hasDaemonProjection ? daemonTopologyAgents : viewAgents}
+              rootId={hasDaemonProjection ? daemonRootId : "prime"}
+              selectedId={activeSelectedId}
+              onSelect={setSelectedId}
+              className={styles.embeddedTopology}
+              ariaLabel="Circular Prime Agent topology with recursive subagent layers"
+            />
+          ) : (
+            <AgentPoolHealthPanel
+              health={agentPoolHealth}
+              currentAgentIds={effectiveTelemetryState.snapshot?.currentAgentIds}
+              selectedAgentId={activeSelectedId}
+              onSelectAgent={(agentId) => {
+                setSelectedId(agentId);
+                setActiveTab("overview");
+              }}
+            />
+          )}
           <div className={styles.mapFooter}>
-            <span><kbd>CLICK</kbd> inspect agent</span>
-            <span><kbd>⌘ K</kbd> search</span>
-            <span className={styles.mapHint}>Drag to pan · Wheel to zoom · FIT to reset</span>
+            {topologyView === "map" || !agentPoolHealth ? (
+              <><span><kbd>CLICK</kbd> inspect agent</span><span><kbd>⌘ K</kbd> search</span><span className={styles.mapHint}>Drag to pan · Wheel to zoom · FIT to reset</span></>
+            ) : (
+              <><span><kbd>RECONCILED</kbd> daemon roster + task registry</span><span className={styles.mapHint}>Lease means an attachable active-session identity · compaction is allowed 15m before escalation</span></>
+            )}
           </div>
         </section>
 
@@ -993,8 +1094,8 @@ export function Dashboard() {
             </div>
             <div className={styles.activityList}>
               {hasDaemonProjection && daemonActivities.map((event) => {
-                const agent = daemonNodes.find((node) => node.id === event.agentId);
-                const linkedSpan = telemetryProjection.timelineSpans.find((span) => span.sourceKey === event.sourceKey);
+                const agent = daemonNodeById.get(event.agentId);
+                const linkedSpan = daemonSpanBySourceKey.get(event.sourceKey);
                 const kind = activityKindFromTelemetry(event);
                 const exactTime = event.at.epochMs;
                 return (
@@ -1066,7 +1167,7 @@ export function Dashboard() {
               <div><span>{isSavedReplay ? "STATE INSPECTOR" : "DAEMON INSPECTOR"}</span><kbd>{telemetryStatusLabel}</kbd></div>
               <p><i className={styles[selectedDaemonViewStatus]} />{selectedDaemonViewActivity} · L{selectedDaemonNode.depth}</p>
               <h2>{selectedDaemonNode.label}</h2>
-              <span className={styles.role}>{selectedDaemonNode.kind}</span>
+              <span className={styles.role}>{selectedDaemonNode.role ?? selectedDaemonNode.kind}</span>
             </div>
             <div className={styles.inspectorTabs} role="tablist" aria-label="Daemon agent details">
               {(["overview", "output", "trace", "context"] as const).map((tab) => (
@@ -1078,7 +1179,7 @@ export function Dashboard() {
                 <>
                   <section className={styles.currentTask}>
                     <div className={styles.asideLabel}><span>{investigationTime === null ? "CURRENT MODE" : "MODE AT CURSOR"}</span><em>{selectedDaemonViewSince}</em></div>
-                    <h3>{selectedDaemonViewActivity}</h3>
+                    <h3>{selectedDaemonNode.task ?? selectedDaemonViewActivity}</h3>
                     <p><b>{investigationTime === null ? selectedDaemonNode.currentStatus.evidenceKeys.length : selectedDaemonEvidence.length}</b><span>evidence records at or before cursor</span></p>
                   </section>
                   <section className={styles.statGrid}>
@@ -1101,7 +1202,7 @@ export function Dashboard() {
                     <div className={styles.asideLabel}><span>DIRECT SUBAGENTS</span><em>{selectedDaemonChildren.length}</em></div>
                     <div className={styles.childList}>
                       {selectedDaemonChildren.length ? selectedDaemonChildren.map((node) => {
-                        const projectedChild = daemonTopologyAgents.find((agent) => agent.id === node.id);
+                        const projectedChild = daemonTopologyAgentById.get(node.id);
                         return (
                         <button key={node.id} onClick={() => setSelectedId(node.id)}><i className={styles[projectedChild?.status ?? statusFromMode(node.currentStatus.mode)]} /><span><b>{node.label}</b><small>{projectedChild?.activity ?? titleFromMode(node.currentStatus.mode)}</small></span><em>→</em></button>
                         );
@@ -1133,7 +1234,22 @@ export function Dashboard() {
                     aria-live={outputAutoFollow ? "polite" : "off"}
                     aria-relevant="additions text"
                   >
-                    {selectedDaemonOutput.length ? selectedDaemonOutput.map((message) => (
+                    {hiddenSelectedDaemonOutputCount > 0 && (
+                      <button
+                        type="button"
+                        className={styles.outputLoadEarlier}
+                        onClick={() => setOutputWindow((current) => ({
+                          agentId: selectedDaemonNode.id,
+                          limit:
+                            current.agentId === selectedDaemonNode.id
+                              ? current.limit + 500
+                              : 1_000,
+                        }))}
+                      >
+                        LOAD 500 EARLIER · {hiddenSelectedDaemonOutputCount.toLocaleString()} HIDDEN
+                      </button>
+                    )}
+                    {visibleSelectedDaemonOutput.length ? visibleSelectedDaemonOutput.map((message) => (
                       <article key={`${message.agentId}:${message.id}`} className={`${styles.outputEntry} ${outputKindClass(message)}`}>
                         <div className={styles.outputMeta}>
                           <time dateTime={message.at}>{utcTimeFormatter.format(new Date(message.at))} UTC</time>

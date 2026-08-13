@@ -4,7 +4,7 @@ export function GET() {
   return Response.json(
     {
       status: "ok",
-      service: "rlm-agent-observatory",
+      service: "recursopus",
       version: packageInfo.version,
       persistence: "browser-indexeddb",
     },

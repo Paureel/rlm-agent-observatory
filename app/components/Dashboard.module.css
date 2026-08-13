@@ -372,7 +372,10 @@
 .outputFollowing { color: var(--lime); }
 .outputPaused { color: var(--amber); }
 .outputStream { min-height: 280px; max-height: calc(100vh - 320px); overflow: auto; overscroll-behavior: contain; border: 1px solid #263137; background: #05080a; scrollbar-color: #344047 #080b0d; }
+.outputLoadEarlier { position: sticky; z-index: 2; top: 0; width: 100%; min-height: 32px; border: 0; border-bottom: 1px solid rgba(45,226,180,.22); color: var(--teal); background: rgba(5,8,10,.96); font: 9px var(--font-mono); letter-spacing: .06em; }
+.outputLoadEarlier:hover { background: #0b1515; }
 .outputEntry { border-left: 2px solid rgba(45,226,180,.34); border-bottom: 1px solid rgba(255,255,255,.055); }
+.outputEntry { content-visibility: auto; contain-intrinsic-size: 140px; }
 .outputEntry:last-child { border-bottom: 0; }
 .outputMeta { min-height: 42px; display: grid; grid-template: "kind badge" auto "time time" auto / minmax(0, 1fr) auto; align-content: center; gap: 4px 8px; padding: 7px 11px; border-bottom: 1px solid rgba(255,255,255,.035); background: rgba(255,255,255,.018); color: #667279; font: 10px var(--font-mono); }
 .outputMeta time { grid-area: time; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -490,6 +493,8 @@
   .main { position: relative; inset: auto; margin: var(--topbar) 0 0 var(--rail); padding-right: 14px; }
   .inspector { position: relative; inset: auto; width: auto; min-height: 640px; margin-left: var(--rail); border-top: 1px solid var(--line-strong); border-left: 0; }
   .topologyPanel { height: 520px; }
+  .telemetryRibbon { gap: 10px; }
+  .telemetryRibbon > span:nth-child(4) { display: none; }
 }
 
 @media (max-width: 780px) {
@@ -507,4 +512,6 @@
   .headerControls span { display: none; }
   .mapHint { display: none; }
   .inspector { margin-left: 0; }
+  .telemetryRibbon > span:nth-child(3) { flex: 1 1 auto; overflow: hidden; }
+  .telemetryRibbon > span:nth-child(5) { display: none; }
 }

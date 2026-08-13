@@ -177,7 +177,7 @@ export function WorkspaceStateVault({ createState, onLoad, triggerClassName, can
       const href = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = href;
-      anchor.download = `${state.name.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "rlm-observatory-project"}.rlmobservatory.json`;
+      anchor.download = `${state.name.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "recursopus-project"}.recursopus.json`;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 0);
       setStatus(`Exported ${state.name}.`);
@@ -232,7 +232,7 @@ export function WorkspaceStateVault({ createState, onLoad, triggerClassName, can
             <div className={styles.listHeader}>
               <span>SAVED PROJECTS <em>{states.length} local records</em></span>
               <button onClick={() => importRef.current?.click()} disabled={busyId !== null}>{busyId === "import" ? "IMPORTING…" : "IMPORT PROJECT"}</button>
-              <input ref={importRef} type="file" accept=".json,.rlmobservatory.json,application/json" onChange={(event) => void importState(event)} hidden />
+              <input ref={importRef} type="file" accept=".json,.recursopus.json,.rlmobservatory.json,application/json" onChange={(event) => void importState(event)} hidden />
             </div>
             <div className={styles.stateList}>
               {states.length === 0 && !error && <div className={styles.empty}><b>NO SAVED STATES YET</b><span>Your first checkpoint will appear here.</span></div>}
@@ -252,7 +252,7 @@ export function WorkspaceStateVault({ createState, onLoad, triggerClassName, can
                 </article>
               ))}
             </div>
-            <footer><i /> LOCAL BROWSER STORAGE · RUN + KNOWLEDGE · EXPORTS MAY CONTAIN SENSITIVE DATA <span>SCHEMA V2</span></footer>
+            <footer><i /> LOCAL BROWSER STORAGE · RUN + KNOWLEDGE · EXPORTS MAY CONTAIN SENSITIVE DATA <span>SCHEMA V3</span></footer>
           </section>
         </div>,
         document.body,

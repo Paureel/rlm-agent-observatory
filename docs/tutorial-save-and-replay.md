@@ -1,6 +1,6 @@
 # Tutorial: save and restore a project
 
-Project snapshots preserve the entire coherent observatory state: run projection, topology, execution history, activity, transcript, durable knowledge, selection, filters, and investigation cursor.
+Project snapshots preserve the entire coherent Recursopus state: run projection, topology, execution history, activity, transcript, durable knowledge, selection, filters, and investigation cursor.
 
 ## Save
 
@@ -25,6 +25,6 @@ Choose `UNLOAD PROJECT · RETURN LIVE` when a telemetry URL is still configured,
 
 ## Portable backup
 
-Choose `EXPORT` beside a saved project to download a `.rlmobservatory.json` file. On another compatible installation, open `SAVE / LOAD` and choose `IMPORT PROJECT`. The same schema and size checks run before the imported project is stored.
+Choose `EXPORT` beside a saved project to download a `.recursopus.json` file. On another compatible installation, open `SAVE / LOAD` and choose `IMPORT PROJECT`. The same schema and size checks run before the imported project is stored. Legacy `.rlmobservatory.json` backups remain importable.
 
 Browser storage can be cleared by profile cleanup, private-browsing expiry, or operator action, so export important checkpoints. A project can contain prompts and credential-filtered tool payloads; handle the browser profile and exported files as sensitive data.

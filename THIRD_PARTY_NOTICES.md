@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-RLM Agent Observatory is independent software compatible with Prime Agent. It is not affiliated with, sponsored by, or endorsed by Prime Intellect, Inc. “Prime Agent” and “Prime Intellect” are used only to identify compatibility and the source of observed telemetry.
+Recursopus is independent software compatible with Prime Agent. It is not affiliated with, sponsored by, or endorsed by Prime Intellect, Inc. “Prime Agent” and “Prime Intellect” are used only to identify compatibility and the source of observed telemetry.
 
 ## Prime Agent
 

@@ -92,10 +92,16 @@ test("snapshot exposes prompts while keeping daemon identities and goal internal
 test("subagents receive concise assignment-derived roles without exposing full prompts", () => {
   assert.equal(
     deriveAgentNameFromAssignment(
-      "You are Branch A / Agent 2, Gold-Standard Recovery Coordinator (Depth 1). "
-      + "Immediately spawn two children and inspect PRIVATE PROJECT DETAILS.",
+      "You are the exact depth-2 child named evidence-rule-discovery in the verification phase. PRIVATE TASK BODY",
     ),
-    "Gold-Standard Recovery Coordinator",
+    "Evidence-Rule-Discovery",
+  );
+  assert.equal(
+    deriveAgentNameFromAssignment(
+      "You are Branch A / Agent 2, Evidence Intake Coordinator (Depth 1). "
+      + "Immediately spawn two children and inspect PRIVATE TASK DETAILS.",
+    ),
+    "Evidence Intake Coordinator",
   );
   assert.equal(
     deriveAgentNameFromAssignment(
@@ -106,19 +112,30 @@ test("subagents receive concise assignment-derived roles without exposing full p
   );
   assert.equal(
     deriveAgentNameFromAssignment(
-      "Agent 11: Search primary literature for verified three-factor genetic interactions, "
-      + "excluding ordinary pairwise synthetic lethality.",
+      "Agent 11: Verification Analyst for the independent review phase.",
     ),
-    "Higher-Order Genetic Searcher",
+    "Verification Analyst for the Independent Review Phase",
   );
   assert.equal(deriveAgentNameFromAssignment("SECRET CHILD PROMPT"), undefined);
 
   const { summary, snapshot } = fixture();
-  snapshot.children![0].label = "Agent 5: Genetic Interaction Recovery Specialist. PRIVATE TASK BODY";
+  snapshot.children![0].label = "Agent 5: Regression Reproduction Specialist. PRIVATE TASK BODY";
   const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
   const serialized = JSON.stringify(normalized);
-  assert.equal(normalized.snapshot.agents[1]?.label, "Genetic Interaction Recovery Specialist");
+  assert.equal(normalized.snapshot.agents[1]?.label, "Regression Reproduction Specialist");
   assert.equal(serialized.includes("PRIVATE TASK BODY"), false);
+});
+
+test("explicit session names remain canonical when assignment heuristics disagree", () => {
+  const { summary, snapshot } = fixture();
+  snapshot.children![0].sessionName = "integration-harness-lead";
+  snapshot.children![0].label = "Search pathway-oriented evidence for a prior task.";
+
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const child = normalized.snapshot.agents[1];
+  assert.equal(child?.label, "Integration-Harness-Lead");
+  assert.equal(child?.role, "Integration-Harness-Lead");
+  assert.equal(child?.identitySource, "session_name");
 });
 
 test("tool events expose labeled input/output while preserving opaque call identity", () => {
@@ -174,6 +191,28 @@ test("completed tool spans retain their original start time", () => {
   assert.equal(tool?.startedAt, "2026-08-09T20:01:00.000Z");
   assert.equal(tool?.endedAt, "2026-08-09T20:02:00.000Z");
   assert.equal(tool?.phase, "succeeded");
+});
+
+test("compaction_end immediately returns the workflow to progress", () => {
+  const { summary, snapshot } = fixture();
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z");
+  const payloads = normalizeConnectionEvent(
+    normalized.rootPublicId,
+    normalized.snapshot.rootAgentId,
+    {
+      type: "session_event",
+      event: {
+        type: "compaction_end",
+        reason: "threshold",
+        result: undefined,
+        aborted: false,
+        willRetry: false,
+      },
+    } as never,
+    "2026-08-09T20:03:00.000Z",
+  );
+  assert.equal(payloads[0]?.type, "status.upsert");
+  assert.equal(payloads[0]?.type === "status.upsert" ? payloads[0].status.mode : undefined, "thinking");
 });
 
 test("the transcript labels prompts and tool arguments but protects raw reasoning", () => {
@@ -357,6 +396,25 @@ test("idle replacement removes an untrustworthy open tool without deleting compl
   );
 });
 
+test("daemon reconnect keeps observed child history while accepting the authoritative idle root", () => {
+  const { summary, snapshot } = fixture();
+  const beforeDisconnect = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z").snapshot;
+  const childId = beforeDisconnect.agents.find((agent) => agent.id !== beforeDisconnect.rootAgentId)?.id;
+  assert.ok(childId);
+
+  summary.activity = "idle";
+  summary.isSessionActive = false;
+  snapshot.children = [];
+  snapshot.state.isStreaming = false;
+  snapshot.state.activeToolNames = [];
+  const afterReconnect = normalizeSnapshot(summary, snapshot, "2026-08-09T20:05:00.000Z").snapshot;
+  const merged = mergeDashboardSnapshotHistory(beforeDisconnect, afterReconnect);
+
+  assert.equal(merged.statuses.find((status) => status.agentId === merged.rootAgentId)?.mode, "idle");
+  assert.equal(merged.agents.some((agent) => agent.id === childId), true);
+  assert.equal(merged.agents.length, 2);
+});
+
 test("an older refresh snapshot never regresses the observed Prime cursor", () => {
   assert.deepEqual(
     mergeCursorWithoutRegression(
@@ -393,7 +451,7 @@ test("rlm child updates are bounded upserts, not replacement snapshots", () => {
     },
     "2026-08-09T20:02:00.000Z",
   );
-  assert.deepEqual(payloads.map((payload) => payload.type), ["agent.upsert", "status.upsert"]);
+  assert.deepEqual(payloads.map((payload) => payload.type), ["agent.upsert", "status.upsert", "task.upsert"]);
   assert.equal(payloads.some((payload) => payload.type === "snapshot.replace"), false);
   assert.equal(payloads[0]?.type === "agent.upsert" ? payloads[0].agent.label : undefined, "Verification Specialist");
   assert.equal(JSON.stringify(payloads).includes("PRIVATE ASSIGNMENT BODY"), false);

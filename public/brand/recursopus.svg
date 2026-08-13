@@ -1,0 +1,40 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="body" x1="21" y1="12" x2="44" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#37E4D7"/>
+      <stop offset="1" stop-color="#21C99A"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="#080C0F" stroke="#263238" stroke-width="2"/>
+  <circle cx="32" cy="32" r="23" stroke="#2DE2B4" stroke-opacity=".16" stroke-dasharray="2 3"/>
+  <g stroke="url(#body)" stroke-width="4" stroke-linecap="round" filter="url(#glow)">
+    <path d="M28 33.5C23 36 18.5 34.5 15.5 31L12 28.5"/>
+    <path d="M27.5 36C21.5 39 15.5 39 10.5 36.5"/>
+    <path d="M29 38C24 43 20 44.5 16 43"/>
+    <path d="M31 38.5C29.5 45 27 49 23.5 52"/>
+    <path d="M33 38.5C34.5 45 37 49 40.5 52"/>
+    <path d="M35 38C40 43 44 44.5 48 43"/>
+    <path d="M36.5 36C42.5 39 48.5 39 53.5 36.5"/>
+    <path d="M36 33.5C41 36 45.5 34.5 48.5 31L52 28.5"/>
+  </g>
+  <g filter="url(#glow)">
+    <circle cx="12" cy="28.5" r="2.5" fill="#8D7CFF"/>
+    <circle cx="10.5" cy="36.5" r="2.5" fill="#2DD4BF"/>
+    <circle cx="16" cy="43" r="2.5" fill="#D4FF37"/>
+    <circle cx="23.5" cy="52" r="2.5" fill="#39BDF8"/>
+    <circle cx="40.5" cy="52" r="2.5" fill="#39BDF8"/>
+    <circle cx="48" cy="43" r="2.5" fill="#D4FF37"/>
+    <circle cx="53.5" cy="36.5" r="2.5" fill="#2DD4BF"/>
+    <circle cx="52" cy="28.5" r="2.5" fill="#8D7CFF"/>
+  </g>
+  <path d="M22 25C22 17.8 26.5 13 32 13C37.5 13 42 17.8 42 25C42 32.7 38.2 38.5 32 38.5C25.8 38.5 22 32.7 22 25Z" fill="url(#body)" filter="url(#glow)"/>
+  <ellipse cx="28.5" cy="26" rx="1.8" ry="2.3" fill="#071013"/>
+  <ellipse cx="35.5" cy="26" rx="1.8" ry="2.3" fill="#071013"/>
+  <circle cx="28.9" cy="25.3" r=".6" fill="white"/>
+  <circle cx="35.9" cy="25.3" r=".6" fill="white"/>
+  <path d="M29 30.5C30.8 32.2 33.2 32.2 35 30.5" stroke="#071013" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

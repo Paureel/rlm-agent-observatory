@@ -14,13 +14,13 @@ async function render(pathname = "/") {
   );
 }
 
-test("server-renders the independent RLM Agent Observatory", async () => {
+test("server-renders Recursopus", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /RLM AGENT OBSERVATORY/);
+  assert.match(html, /RECURSOPUS/);
   assert.doesNotMatch(html, /INDEPENDENT · PRIME AGENT COMPATIBLE/);
   assert.doesNotMatch(html, /NOT AFFILIATED WITH PRIME INTELLECT · NOTICE/);
   assert.doesNotMatch(html, /PRIME\s*\/\s*OBSERVE/);
@@ -70,7 +70,7 @@ test("server-renders the live progress surface", async () => {
   const response = await render("/progress");
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /RLM AGENT OBSERVATORY/);
+  assert.match(html, /RECURSOPUS/);
   assert.match(html, /Build progress, 100 percent/);
   assert.match(html, /Live Luna\/max daemon stream, redaction, provenance/);
   assert.match(html, /Release gate passed/);
@@ -125,7 +125,7 @@ test("packages the Prime Agent MIT attribution without presenting it as UI brand
   const [sourceNotice, publicNotice, brand] = await Promise.all([
     readFile(new URL("../THIRD_PARTY_NOTICES.md", import.meta.url), "utf8"),
     readFile(new URL("../public/third-party-notices.txt", import.meta.url), "utf8"),
-    readFile(new URL("../app/components/RlmAgentObservatoryBrand.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/RecursopusBrand.tsx", import.meta.url), "utf8"),
   ]);
   for (const notice of [sourceNotice, publicNotice]) {
     assert.match(notice, /Copyright \(c\) 2025 Mario Zechner/);
@@ -138,7 +138,7 @@ test("packages the Prime Agent MIT attribution without presenting it as UI brand
 
 test("OV and Knowledge are persistent tabs in one unified project shell", async () => {
   const [shell, context, dashboard, knowledge, globals] = await Promise.all([
-    readFile(new URL("../app/components/RlmAgentObservatoryApp.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/RecursopusApp.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/UnifiedProjectContext.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/Dashboard.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/KnowledgeDashboard.tsx", import.meta.url), "utf8"),
@@ -169,13 +169,16 @@ test("workspace states are local, portable, bounded, and schema validated", asyn
   assert.match(store, /indexedDB\.open/);
   assert.match(store, /MAX_SAVED_WORKSPACE_STATES/);
   assert.match(store, /MAX_WORKSPACE_STATE_BYTES/);
+  assert.match(stateTypes, /recursopus-project@3/);
   assert.match(stateTypes, /rlm-agent-observatory-project@2/);
   assert.match(stateTypes, /prime-observe-project@2/);
+  assert.match(stateTypes, /recursopus-project-file@1/);
   assert.match(stateTypes, /rlm-agent-observatory-project-file@1/);
   assert.match(stateTypes, /run: RunViewState/);
   assert.match(stateTypes, /knowledge: KnowledgeViewState/);
   assert.match(vault, /IMPORT PROJECT/);
   assert.match(vault, /CONFIRM DELETE/);
+  assert.match(vault, /\.recursopus\.json/);
   assert.match(vault, /\.rlmobservatory\.json/);
   assert.doesNotMatch(vault, /fetch\("\/api\/states/);
   assert.match(dashboard, /SAVED REPLAY/);

@@ -28,6 +28,8 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+# local launchers and validation runs write transient logs at repository root
+/*.log
 
 # env files (the documented, secret-free template is committed)
 .env*
@@ -40,12 +42,15 @@ yarn-error.log*
 /designer/dist/
 /outputs/
 /work/
+# one-off accuracy plots from local validation runs; reusable tests stay tracked
+/scripts/plot-*-accuracy.py
 
 # local build/audit workspace
 /.codex-dev*.log
 /.bridge-*.log
 /.prime-*.log
 /.prime-runtime/
+/.recursopus-runtime/
 /.wrangler/
 /upstream/
 *.tsbuildinfo
@@ -55,3 +60,5 @@ yarn-error.log*
 # local Observatory project exports may contain prompts and tool payloads
 *.rlmobservatory.json
 *.rlm-blueprint.json
+*.recursopus.json
+.tmp/

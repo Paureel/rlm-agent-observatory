@@ -1,9 +1,13 @@
 import type { PrimeTelemetryState } from "./prime-telemetry";
 import type { KnowledgeItem } from "./run-knowledge";
 
-export const WORKSPACE_STATE_SCHEMA = "rlm-agent-observatory-project@2" as const;
+export const WORKSPACE_STATE_SCHEMA = "recursopus-project@3" as const;
+export const LEGACY_RLM_WORKSPACE_STATE_SCHEMA = "rlm-agent-observatory-project@2" as const;
 export const LEGACY_WORKSPACE_STATE_SCHEMA = "prime-observe-project@2" as const;
-export type WorkspaceStateSchema = typeof WORKSPACE_STATE_SCHEMA | typeof LEGACY_WORKSPACE_STATE_SCHEMA;
+export type WorkspaceStateSchema =
+  | typeof WORKSPACE_STATE_SCHEMA
+  | typeof LEGACY_RLM_WORKSPACE_STATE_SCHEMA
+  | typeof LEGACY_WORKSPACE_STATE_SCHEMA;
 
 export interface RunViewState {
   source: {
@@ -46,7 +50,8 @@ export interface WorkspaceProjectState {
 
 export type WorkspaceStatePayload = WorkspaceProjectState;
 
-export const WORKSPACE_PROJECT_FILE_SCHEMA = "rlm-agent-observatory-project-file@1" as const;
+export const WORKSPACE_PROJECT_FILE_SCHEMA = "recursopus-project-file@1" as const;
+export const LEGACY_WORKSPACE_PROJECT_FILE_SCHEMA = "rlm-agent-observatory-project-file@1" as const;
 export const MAX_WORKSPACE_STATE_BYTES = 32 * 1024 * 1024;
 export const MAX_SAVED_WORKSPACE_STATES = 100;
 
@@ -67,7 +72,7 @@ export interface LoadedWorkspaceState extends WorkspaceStateRecord {
 }
 
 export interface WorkspaceProjectFile {
-  schema: typeof WORKSPACE_PROJECT_FILE_SCHEMA;
+  schema: typeof WORKSPACE_PROJECT_FILE_SCHEMA | typeof LEGACY_WORKSPACE_PROJECT_FILE_SCHEMA;
   exportedAt: string;
   name: string;
   payload: WorkspaceStatePayload;
@@ -90,6 +95,7 @@ export function isWorkspaceStatePayload(value: unknown): value is WorkspaceState
   const candidate = value as Record<string, unknown>;
   if (
     candidate.schema !== WORKSPACE_STATE_SCHEMA &&
+    candidate.schema !== LEGACY_RLM_WORKSPACE_STATE_SCHEMA &&
     candidate.schema !== LEGACY_WORKSPACE_STATE_SCHEMA
   ) return false;
   if (candidate.kind !== "run") return false;
@@ -174,7 +180,10 @@ export function parseWorkspaceProjectFile(serialized: string): { name: string; p
   }
   if (!value || typeof value !== "object") throw new Error("Project file is malformed.");
   const candidate = value as Record<string, unknown>;
-  if (candidate.schema !== WORKSPACE_PROJECT_FILE_SCHEMA) throw new Error("Project file format is unsupported.");
+  if (
+    candidate.schema !== WORKSPACE_PROJECT_FILE_SCHEMA &&
+    candidate.schema !== LEGACY_WORKSPACE_PROJECT_FILE_SCHEMA
+  ) throw new Error("Project file format is unsupported.");
   const name = typeof candidate.name === "string" ? candidate.name.trim().slice(0, 80) : "";
   if (!name) throw new Error("Project file does not contain a valid name.");
   if (!isWorkspaceStatePayload(candidate.payload)) throw new Error("Project payload is invalid or unsupported.");

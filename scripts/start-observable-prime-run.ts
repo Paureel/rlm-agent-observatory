@@ -9,8 +9,20 @@ const promptPath = resolve(
   process.argv[2] ?? "docs/live-prime-validation-prompt.txt",
 );
 const runName = process.argv[3] ?? "observability-validation";
+const runCwd = resolve(process.argv[4] ?? "upstream/prime-agent");
+const maxDepth = Number.parseInt(process.argv[5] ?? "3", 10);
+const provider = process.argv[6] ?? "openai-codex";
+const model = process.argv[7] ?? "gpt-5.6-luna";
+const serviceTier = process.argv[8] ?? "default";
+const socketPath = process.argv[9] ?? defaultDaemonSocketPath();
+if (!Number.isInteger(maxDepth) || maxDepth < 0) {
+  throw new Error("Recursion depth must be a non-negative integer.");
+}
+if (serviceTier !== "default" && serviceTier !== "flex") {
+  throw new Error("Service tier must be either default or flex.");
+}
 const prompt = await readFile(promptPath, "utf8");
-const client = new DaemonClient(defaultDaemonSocketPath());
+const client = new DaemonClient(socketPath);
 
 await client.connect();
 try {
@@ -19,9 +31,9 @@ try {
     lifecycle: "resident",
     name: runName,
     config: {
-      cwd: resolve("upstream/prime-agent"),
-      provider: "openai-codex",
-      model: "gpt-5.6-luna",
+      cwd: runCwd,
+      provider,
+      model,
       thinking: "max",
       executionMode: "print",
       noContextFiles: false,
@@ -45,6 +57,8 @@ try {
     },
   );
   try {
+    await connection.setServiceTier(serviceTier);
+    await connection.setRlmMaxDepth(maxDepth);
     await connection.prompt(prompt);
     process.stdout.write(`${summary.activeSessionId}\n`);
   } finally {

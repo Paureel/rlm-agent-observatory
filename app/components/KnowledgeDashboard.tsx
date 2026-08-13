@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerE
 import { createKnowledgeWorkbook } from "../lib/knowledge-export";
 import { type KnowledgeType } from "../lib/run-knowledge";
 import styles from "./KnowledgeDashboard.module.css";
-import RlmAgentObservatoryBrand from "./RlmAgentObservatoryBrand";
+import RecursopusBrand from "./RecursopusBrand";
 import { useUnifiedProject } from "./UnifiedProjectContext";
 import WorkspaceStateVault from "./WorkspaceStateVault";
 
@@ -147,7 +147,7 @@ export function KnowledgeDashboard() {
   return (
     <div className={styles.shell}>
       <header className={styles.topbar}>
-        <RlmAgentObservatoryBrand />
+        <RecursopusBrand />
         <div className={styles.metrics} aria-label="Knowledge counts">
           <div><b>{records.length}</b><span>TOTAL</span></div>
           {typeOrder.map((type) => <div key={type}><b>{counts[type]}</b><span>{typeMeta[type].short}</span></div>)}

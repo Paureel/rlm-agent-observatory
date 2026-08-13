@@ -1,5 +1,5 @@
 import styles from "./progress.module.css";
-import RlmAgentObservatoryBrand from "../components/RlmAgentObservatoryBrand";
+import RecursopusBrand from "../components/RecursopusBrand";
 
 const tracks = [
   { name: "Control surface", owner: "Primary", state: "Integrated", detail: "Shell, inspector, activity stream" },
@@ -17,7 +17,7 @@ export default function ProgressPage() {
   return (
     <main className={styles.page}>
       <header className={styles.header}>
-        <RlmAgentObservatoryBrand />
+        <RecursopusBrand />
         <div className={styles.live}><i /> BUILD WAVE 05 · COMPLETE</div>
       </header>
 
@@ -52,7 +52,7 @@ export default function ProgressPage() {
 
       <aside className={styles.note}>
         <span>FINAL VERDICT</span>
-        <p>RLM Agent Observatory won the blind comparison and met the Datadog-best bar within the Prime Agent daemon telemetry and strict-redaction boundary.</p>
+        <p>Recursopus won the blind comparison and met the Datadog-best bar within the Prime Agent daemon telemetry and strict-redaction boundary.</p>
       </aside>
     </main>
   );

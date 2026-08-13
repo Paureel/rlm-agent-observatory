@@ -7,10 +7,16 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
 import styles from "./ExecutionTimeline.module.css";
+import {
+  calculateTimelineVirtualWindow,
+  TIMELINE_ROW_HEIGHT,
+  TIMELINE_RULER_HEIGHT,
+} from "../lib/scalability";
 
 export const EXECUTION_ACTIVITY_TYPES = [
   "coding",
@@ -21,6 +27,7 @@ export const EXECUTION_ACTIVITY_TYPES = [
   "blocked",
   "completed",
 ] as const;
+
 
 export type ExecutionActivityType =
   (typeof EXECUTION_ACTIVITY_TYPES)[number];
@@ -192,11 +199,17 @@ function focusAgentButton(
 ) {
   const container = source.closest<HTMLElement>("[data-timeline-viewport]");
   const boundedIndex = clamp(agentIndex, 0, Math.max(0, agentCount - 1));
-  container
+  const focus = () => container
     ?.querySelector<HTMLButtonElement>(
       `[data-agent-button="${boundedIndex}"]`,
     )
     ?.focus();
+  if (container && !container.querySelector(`[data-agent-button="${boundedIndex}"]`)) {
+    container.scrollTop = TIMELINE_RULER_HEIGHT + boundedIndex * TIMELINE_ROW_HEIGHT;
+    window.requestAnimationFrame(focus);
+  } else {
+    focus();
+  }
 }
 
 export function ExecutionTimeline({
@@ -239,7 +252,33 @@ export function ExecutionTimeline({
     () => toTimestamp(defaultCursorTime) ?? null,
   );
   const [activeEventId, setActiveEventId] = useState<string | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [viewportMetrics, setViewportMetrics] = useState({
+    height: typeof maxHeight === "number" ? maxHeight : 560,
+    scrollTop: 0,
+  });
   const inspectorId = useId();
+
+  useEffect(() => {
+    const viewportElement = viewportRef.current;
+    if (!viewportElement) return;
+    const publish = () => {
+      const next = {
+        height: viewportElement.clientHeight,
+        scrollTop: viewportElement.scrollTop,
+      };
+      setViewportMetrics((current) =>
+        current.height === next.height && current.scrollTop === next.scrollTop
+          ? current
+          : next,
+      );
+    };
+    publish();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(publish);
+    observer.observe(viewportElement);
+    return () => observer.disconnect();
+  }, [maxHeight]);
 
   useEffect(() => {
     if (!live || now !== undefined) return;
@@ -537,6 +576,16 @@ export function ExecutionTimeline({
     maxHeight:
       typeof maxHeight === "number" ? `${maxHeight}px` : maxHeight,
   };
+  const virtualWindow = calculateTimelineVirtualWindow(
+    agents.length,
+    viewportMetrics.scrollTop,
+    viewportMetrics.height,
+  );
+  const firstVisibleAgent = virtualWindow.first;
+  const lastVisibleAgent = virtualWindow.last;
+  const visibleAgents = agents.slice(firstVisibleAgent, lastVisibleAgent);
+  const topVirtualSpace = virtualWindow.topSpace;
+  const bottomVirtualSpace = virtualWindow.bottomSpace;
 
   return (
     <section
@@ -638,9 +687,21 @@ export function ExecutionTimeline({
       </div>
 
       <div
+        ref={viewportRef}
         className={styles.viewport}
         style={maxHeightStyle}
         data-timeline-viewport
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          setViewportMetrics((current) => {
+            const scrollTop = element.scrollTop;
+            const currentRow = Math.floor(current.scrollTop / TIMELINE_ROW_HEIGHT);
+            const nextRow = Math.floor(scrollTop / TIMELINE_ROW_HEIGHT);
+            return currentRow === nextRow && current.height === element.clientHeight
+              ? current
+              : { height: element.clientHeight, scrollTop };
+          });
+        }}
       >
         <div className={styles.timelineTable}>
           <div className={styles.rulerRow}>
@@ -729,7 +790,15 @@ export function ExecutionTimeline({
           </div>
 
           <div className={styles.agentRows} role="list">
-            {agents.map((agent, agentIndex) => {
+            {topVirtualSpace > 0 && (
+              <div
+                className={styles.virtualSpacer}
+                style={{ height: `${topVirtualSpace}px` }}
+                aria-hidden="true"
+              />
+            )}
+            {visibleAgents.map((agent, visibleAgentIndex) => {
+              const agentIndex = firstVisibleAgent + visibleAgentIndex;
               const agentEvents = eventsByAgent.get(agent.id) ?? [];
               const isSelected = resolvedSelectedAgent === agent.id;
               const hasSelection = resolvedSelectedAgent !== null;
@@ -887,6 +956,13 @@ export function ExecutionTimeline({
                 </div>
               );
             })}
+            {bottomVirtualSpace > 0 && (
+              <div
+                className={styles.virtualSpacer}
+                style={{ height: `${bottomVirtualSpace}px` }}
+                aria-hidden="true"
+              />
+            )}
           </div>
 
           {agents.length === 0 && (

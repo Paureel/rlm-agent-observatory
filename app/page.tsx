@@ -1,4 +1,4 @@
-import { RlmAgentObservatoryApp } from "./components/RlmAgentObservatoryApp";
+import { RecursopusApp } from "./components/RecursopusApp";
 
 export const metadata = {
   description: "Independent live observability compatible with complex Prime Agent runs.",
@@ -6,5 +6,5 @@ export const metadata = {
 
 export default async function Home({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const { tab } = await searchParams;
-  return <RlmAgentObservatoryApp initialSurface={tab === "knowledge" ? "knowledge" : "overview"} />;
+  return <RecursopusApp initialSurface={tab === "knowledge" ? "knowledge" : "overview"} />;
 }

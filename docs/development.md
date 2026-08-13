@@ -8,7 +8,7 @@
 - `scripts` — Prime adapter, launcher, installer, and boundary checks.
 - `tests` — production-render and integration assertions.
 
-`upstream/prime-agent` is an ignored dependency. Never patch it as part of an observatory contribution.
+`upstream/prime-agent` is an ignored dependency. Never patch it as part of a Recursopus contribution.
 
 ## Local loop
 

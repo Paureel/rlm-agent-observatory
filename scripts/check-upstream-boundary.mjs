@@ -13,7 +13,7 @@ function git(args) {
 const tracked = git(["ls-files", "--", "upstream/prime-agent"]);
 if (tracked.status !== 0) throw new Error(tracked.stderr.trim() || "Unable to inspect tracked files.");
 if (tracked.stdout.trim()) {
-  process.stderr.write("Repository boundary violation: Prime Agent files are tracked by the observatory repository:\n");
+  process.stderr.write("Repository boundary violation: Prime Agent files are tracked by the Recursopus repository:\n");
   process.stderr.write(tracked.stdout);
   process.exit(1);
 }

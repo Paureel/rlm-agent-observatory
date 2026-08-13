@@ -10,8 +10,8 @@ export default function GlobalError({ reset }: { error: Error & { digest?: strin
           <section className={styles.panel} role="alert">
             <div className={styles.mark}>!</div>
             <p className={styles.eyebrow}>APPLICATION SHELL ERROR</p>
-            <h1>The observatory could not start.</h1>
-            <p>No command was sent to Prime Agent. Retry the shell or restart the local observatory process.</p>
+            <h1>Recursopus could not start.</h1>
+            <p>No command was sent to Prime Agent. Retry the shell or restart the local Recursopus process.</p>
             <div className={styles.actions}><button onClick={reset}>RETRY APPLICATION</button><button onClick={() => window.location.assign("/")}>RELOAD</button></div>
           </section>
         </main>

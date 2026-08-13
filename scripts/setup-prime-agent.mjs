@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { configurePrimeOAuthCompatibility } from "./configure-prime-oauth.mjs";
+
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const lockPath = resolve(repositoryRoot, "prime-agent.lock.json");
 const lock = JSON.parse(readFileSync(lockPath, "utf8"));
@@ -43,8 +45,11 @@ function normalizedRepository(url) {
     .toLowerCase();
 }
 
-if (process.env.RLM_OBSERVATORY_SKIP_PRIME_SETUP === "1") {
-  process.stdout.write("Prime Agent setup skipped by RLM_OBSERVATORY_SKIP_PRIME_SETUP=1.\n");
+if (process.env.RECURSOPUS_SKIP_PRIME_SETUP === "1" || process.env.RLM_OBSERVATORY_SKIP_PRIME_SETUP === "1") {
+  const variable = process.env.RECURSOPUS_SKIP_PRIME_SETUP === "1"
+    ? "RECURSOPUS_SKIP_PRIME_SETUP"
+    : "RLM_OBSERVATORY_SKIP_PRIME_SETUP (legacy alias)";
+  process.stdout.write(`Prime Agent setup skipped by ${variable}=1.\n`);
   process.exit(0);
 }
 
@@ -97,6 +102,15 @@ if (!existsSync(runtimeEntry) || args.has("--force")) {
     cwd: installRoot,
     env: { ...process.env, HUSKY: "0" },
   });
+}
+
+try {
+  configurePrimeOAuthCompatibility();
+} catch (error) {
+  process.stderr.write(
+    `Warning: Prime OAuth compatibility could not be configured: ${error instanceof Error ? error.message : String(error)}\n` +
+      "Run `npm run configure:prime-oauth` after correcting ~/.prime/agent/models.json.\n",
+  );
 }
 
 process.stdout.write(`Prime Agent ${lock.version} ready at ${lock.installDirectory} (${lock.revision.slice(0, 12)}).\n`);

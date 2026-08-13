@@ -10,10 +10,10 @@
 }
 
 .brand img {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  filter: drop-shadow(0 0 9px rgba(212, 255, 55, .16));
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  filter: drop-shadow(0 0 9px rgba(45, 226, 180, .2));
 }
 
 .copy {
@@ -27,22 +27,22 @@
 
 .copy b {
   color: #e6ecee;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: .085em;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .1em;
 }
 
 @media (max-width: 1320px) {
   .brand { gap: 8px; padding-inline: 12px; }
-  .brand img { width: 24px; height: 24px; flex-basis: 24px; }
-  .copy b { font-size: 9px; }
+  .brand img { width: 26px; height: 26px; flex-basis: 26px; }
+  .copy b { font-size: 10px; }
 }
 
 @media (max-width: 900px) {
-  .copy b { font-size: 8px; white-space: normal; line-height: 1.15; }
+  .copy b { font-size: 9px; white-space: normal; line-height: 1.15; }
 }
 
 @media (max-width: 680px) {
   .brand { padding-inline: 10px; }
-  .brand img { width: 22px; height: 22px; flex-basis: 22px; }
+  .brand img { width: 24px; height: 24px; flex-basis: 24px; }
 }

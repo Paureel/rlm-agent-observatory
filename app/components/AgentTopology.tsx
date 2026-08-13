@@ -11,6 +11,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import styles from "./AgentTopology.module.css";
+import { isDenseTopology } from "../lib/scalability";
 
 export type AgentStatus =
   | "working"
@@ -84,11 +85,19 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: "Idle",
 };
 
-const ZOOM_MIN = 0.65;
-const ZOOM_MAX = 2.4;
+const ZOOM_MIN = 0.025;
+const ZOOM_MAX = 8;
 const ZOOM_STEP = 0.15;
 const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const FALLBACK_VIEWPORT = { width: 960, height: 560 };
+const CANVAS_STATUS_COLOR: Record<AgentStatus, string> = {
+  working: "#2de2b4",
+  testing: "#9c7cff",
+  waiting: "#ffb454",
+  blocked: "#ff6b6b",
+  complete: "#d4ff37",
+  idle: "#6c767c",
+};
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(maximum, Math.max(minimum, value));
@@ -197,25 +206,32 @@ function buildLayout(
     );
   }
 
-  // Break malformed cycles at the first descendant encountered so every node
-  // remains inspectable instead of disappearing from the radial tree.
+  // Resolve every parent chain once. This stays linear for very deep trees and
+  // avoids both recursive stack growth and repeated ancestor walks.
+  const resolvedParentChains = new Set<string>([root.id]);
   for (const agent of agents) {
-    if (agent.id === root.id) continue;
+    if (resolvedParentChains.has(agent.id)) continue;
 
-    const trail = new Set<string>([agent.id]);
+    const trail: string[] = [];
+    const trailSet = new Set<string>();
     let cursor = agent.id;
 
-    while (cursor !== root.id) {
-      const parentId = parentById.get(cursor);
-
-      if (!parentId || trail.has(parentId)) {
-        parentById.set(agent.id, root.id);
+    while (!resolvedParentChains.has(cursor)) {
+      if (trailSet.has(cursor)) {
+        parentById.set(cursor, root.id);
         break;
       }
+      trail.push(cursor);
+      trailSet.add(cursor);
+      const parentId = parentById.get(cursor);
 
-      trail.add(parentId);
+      if (!parentId || parentId === cursor) {
+        parentById.set(cursor, root.id);
+        break;
+      }
       cursor = parentId;
     }
+    for (const id of trail) resolvedParentChains.add(id);
   }
 
   const childrenById = new Map<string, string[]>(
@@ -229,9 +245,11 @@ function buildLayout(
 
   const depthById = new Map<string, number>([[root.id, 0]]);
   const queue = [root.id];
+  let queueIndex = 0;
 
-  while (queue.length > 0) {
-    const parentId = queue.shift();
+  while (queueIndex < queue.length) {
+    const parentId = queue[queueIndex];
+    queueIndex += 1;
     if (!parentId) continue;
 
     const nextDepth = (depthById.get(parentId) ?? 0) + 1;
@@ -243,36 +261,44 @@ function buildLayout(
 
   const maxDepth = Math.max(...depthById.values());
   const weightById = new Map<string, number>();
-
-  const branchWeight = (agentId: string): number => {
-    const cached = weightById.get(agentId);
-    if (cached) return cached;
-
-    const children = childrenById.get(agentId) ?? [];
-    const weight = Math.max(
-      1,
-      children.reduce((total, childId) => total + branchWeight(childId), 0),
-    );
-    weightById.set(agentId, weight);
-    return weight;
-  };
-
-  branchWeight(root.id);
+  const deepestFirst = [...agents].sort(
+    (left, right) =>
+      (depthById.get(right.id) ?? 0) - (depthById.get(left.id) ?? 0),
+  );
+  for (const agent of deepestFirst) {
+    let weight = 0;
+    for (const childId of childrenById.get(agent.id) ?? []) {
+      weight += weightById.get(childId) ?? 1;
+    }
+    weightById.set(agent.id, Math.max(1, weight));
+  }
 
   const centerX = width / 2;
   const centerY = height / 2 - 2;
   const availableVerticalRadius = (height - 132) / 2;
   const availableHorizontalRadius = (width - 210) / 2;
-  const outerRadius = clamp(availableVerticalRadius, 104, 286);
-  const horizontalScale = clamp(
-    availableHorizontalRadius / outerRadius,
-    0.78,
-    3.35,
-  );
+  const denseLayout = isDenseTopology(agents.length);
+  const fittedOuterRadius = clamp(availableVerticalRadius, 104, 286);
+  const outerRadius = denseLayout
+    ? clamp(
+        Math.max(
+          fittedOuterRadius,
+          maxDepth * 14,
+          Math.sqrt(agents.length) * 20,
+        ),
+        104,
+        8_000,
+      )
+    : fittedOuterRadius;
+  const horizontalScale = denseLayout
+    ? 1
+    : clamp(availableHorizontalRadius / outerRadius, 0.78, 3.35);
   const firstRadius =
     maxDepth <= 1
       ? outerRadius
-      : Math.min(82, Math.max(60, outerRadius * 0.38));
+      : denseLayout
+        ? Math.max(14, Math.min(48, outerRadius / maxDepth))
+        : Math.min(82, Math.max(60, outerRadius * 0.38));
   const radiusAtDepth = (depth: number) => {
     if (depth === 0) return 0;
     if (maxDepth <= 1) return outerRadius;
@@ -286,6 +312,12 @@ function buildLayout(
     [root.id, { angle: 0, radius: 0 }],
   ]);
 
+  const branchWeight = (agentId: string) => weightById.get(agentId) ?? 1;
+  const placementStack: Array<{
+    parentId: string;
+    sectorEnd: number;
+    sectorStart: number;
+  }> = [];
   const placeChildren = (parentId: string, sectorStart: number, sectorEnd: number) => {
     const childIds = childrenById.get(parentId) ?? [];
     if (childIds.length === 0) return;
@@ -296,6 +328,11 @@ function buildLayout(
     );
     let cursor = sectorStart;
 
+    const childPlacements: Array<{
+      childId: string;
+      childEnd: number;
+      childStart: number;
+    }> = [];
     for (const childId of childIds) {
       const sectorSpan =
         ((sectorEnd - sectorStart) * branchWeight(childId)) / totalWeight;
@@ -306,8 +343,16 @@ function buildLayout(
       const depth = depthById.get(childId) ?? 1;
 
       positions.set(childId, { angle, radius: radiusAtDepth(depth) });
-      placeChildren(childId, childStart, childEnd);
+      childPlacements.push({ childId, childEnd, childStart });
       cursor += sectorSpan;
+    }
+    for (let index = childPlacements.length - 1; index >= 0; index -= 1) {
+      const child = childPlacements[index];
+      placementStack.push({
+        parentId: child.childId,
+        sectorEnd: child.childEnd,
+        sectorStart: child.childStart,
+      });
     }
   };
 
@@ -321,6 +366,16 @@ function buildLayout(
     : 0;
   const radialStart = -firstSector / 2;
   placeChildren(root.id, radialStart, radialStart + Math.PI * 2);
+  while (placementStack.length > 0) {
+    const placement = placementStack.pop();
+    if (placement) {
+      placeChildren(
+        placement.parentId,
+        placement.sectorStart,
+        placement.sectorEnd,
+      );
+    }
+  }
 
   const nodes: PlacedAgent[] = agents.map((agent) => {
     const depth = depthById.get(agent.id) ?? 0;
@@ -366,13 +421,13 @@ function buildLayout(
         : Math.ceil(layerNodes.length / capacity);
 
     layerNodes.forEach((node, index) => {
-      node.labelVisible = index % stride === 0;
+      node.labelVisible = !denseLayout && index % stride === 0;
     });
   }
 
   type LabelBounds = { bottom: number; left: number; right: number; top: number };
   const acceptedLabels: LabelBounds[] = [];
-  const labelCandidates = nodes
+  const labelCandidates = denseLayout ? [] : nodes
     .filter((node) => node.depth > 0 && node.labelVisible)
     .sort((a, b) => a.depth - b.depth || a.angle - b.angle);
 
@@ -521,6 +576,7 @@ export function AgentTopology({
   ariaLabel = "Live agent topology",
 }: AgentTopologyProps) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const denseCanvasRef = useRef<HTMLCanvasElement>(null);
   const nodeRefs = useRef(new Map<string, SVGGElement>());
   const [viewport, setViewport] = useState(FALLBACK_VIEWPORT);
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
@@ -532,10 +588,12 @@ export function AgentTopology({
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const panGestureRef = useRef<{
+    moved: boolean;
     pointerId: number;
     startPan: Point;
     startPointer: Point;
   } | null>(null);
+  const denseFitInitializedRef = useRef(false);
   const accessibleId = useId().replace(/:/g, "");
 
   useEffect(() => {
@@ -572,6 +630,7 @@ export function AgentTopology({
     selectedId !== undefined
       ? selectedId
       : internalSelectedId ?? layout.root?.id ?? null;
+  const useDenseCanvas = isDenseTopology(layout.nodes.length);
   const detailId = focusedId ?? hoveredId;
   const detailNode = detailId ? layout.byId.get(detailId) : undefined;
   const presentStatuses = STATUS_ORDER.filter((status) =>
@@ -627,14 +686,42 @@ export function AgentTopology({
   const layoutRoot = layout.root ? layout.byId.get(layout.root.id) : undefined;
   const rootX = layoutRoot?.x ?? viewport.width / 2;
   const rootY = layoutRoot?.y ?? viewport.height / 2;
+  const layoutOuterRadius = layout.layers.at(-1) ?? 0;
+  const fitZoom = layoutOuterRadius > 0
+    ? clamp(
+        Math.min(
+          (viewport.width - 72) /
+            (layoutOuterRadius * layout.horizontalScale * 2),
+          (viewport.height - 84) / (layoutOuterRadius * 2),
+          1,
+        ),
+        ZOOM_MIN,
+        1,
+      )
+    : 1;
+  const minimumZoom = useDenseCanvas
+    ? Math.max(ZOOM_MIN, fitZoom * 0.5)
+    : 0.65;
+  const maximumZoom = useDenseCanvas ? ZOOM_MAX : 2.4;
   const worldTransform = `translate(${rootX + pan.x} ${rootY + pan.y}) scale(${zoom}) translate(${-rootX} ${-rootY})`;
 
   const resetView = () => {
-    setZoom(1);
+    setZoom(useDenseCanvas ? fitZoom : 1);
     setPan({ x: 0, y: 0 });
   };
 
-  const handleWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
+  useEffect(() => {
+    if (!useDenseCanvas) {
+      denseFitInitializedRef.current = false;
+      return;
+    }
+    if (denseFitInitializedRef.current) return;
+    denseFitInitializedRef.current = true;
+    setZoom(fitZoom);
+    setPan({ x: 0, y: 0 });
+  }, [fitZoom, useDenseCanvas]);
+
+  const handleWheel = (event: ReactWheelEvent<Element>) => {
     event.preventDefault();
 
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -646,8 +733,8 @@ export function AgentTopology({
       Number(
         (zoom * Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY)).toFixed(3),
       ),
-      ZOOM_MIN,
-      ZOOM_MAX,
+      minimumZoom,
+      maximumZoom,
     );
 
     if (nextZoom === zoom) return;
@@ -661,13 +748,14 @@ export function AgentTopology({
     setZoom(nextZoom);
   };
 
-  const handlePanStart = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePanStart = (event: ReactPointerEvent<Element>) => {
     if (event.button !== 0) return;
     const target = event.target;
     if (target instanceof Element && target.closest("[data-agent-node]")) return;
 
     event.currentTarget.setPointerCapture(event.pointerId);
     panGestureRef.current = {
+      moved: false,
       pointerId: event.pointerId,
       startPan: pan,
       startPointer: { x: event.clientX, y: event.clientY },
@@ -675,9 +763,40 @@ export function AgentTopology({
     setIsPanning(true);
   };
 
-  const handlePanMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const pointerNode = (element: Element, clientX: number, clientY: number) => {
+    const bounds = element.getBoundingClientRect();
+    const screenX = clientX - bounds.left;
+    const screenY = clientY - bounds.top;
+    const worldX = rootX + (screenX - rootX - pan.x) / zoom;
+    const worldY = rootY + (screenY - rootY - pan.y) / zoom;
+    let nearest: PlacedAgent | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const node of layout.nodes) {
+      const distance = Math.hypot(node.x - worldX, node.y - worldY);
+      const hitRadius = node.depth === 0 ? 24 : Math.max(7 / zoom, 3.5);
+      if (distance <= hitRadius && distance < nearestDistance) {
+        nearest = node;
+        nearestDistance = distance;
+      }
+    }
+    return nearest;
+  };
+
+  const handlePanMove = (event: ReactPointerEvent<Element>) => {
     const gesture = panGestureRef.current;
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (!gesture || gesture.pointerId !== event.pointerId) {
+      if (useDenseCanvas) {
+        setHoveredId(pointerNode(event.currentTarget, event.clientX, event.clientY)?.agent.id ?? null);
+      }
+      return;
+    }
+
+    if (
+      Math.abs(event.clientX - gesture.startPointer.x) > 2 ||
+      Math.abs(event.clientY - gesture.startPointer.y) > 2
+    ) {
+      gesture.moved = true;
+    }
 
     setPan({
       x: gesture.startPan.x + event.clientX - gesture.startPointer.x,
@@ -685,14 +804,164 @@ export function AgentTopology({
     });
   };
 
-  const handlePanEnd = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (panGestureRef.current?.pointerId !== event.pointerId) return;
+  const handlePanEnd = (event: ReactPointerEvent<Element>) => {
+    const gesture = panGestureRef.current;
+    if (gesture?.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (useDenseCanvas && !gesture.moved) {
+      const node = pointerNode(event.currentTarget, event.clientX, event.clientY);
+      if (node) selectAgent(node.agent.id);
     }
     panGestureRef.current = null;
     setIsPanning(false);
   };
+
+  const handleDenseKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    const selected = effectiveSelectedId ?? layout.root?.id;
+    if (!selected) return;
+    let target: string | null | undefined;
+    if (event.key === "ArrowLeft") target = layout.parentById.get(selected);
+    if (event.key === "ArrowRight") target = layout.childrenById.get(selected)?.[0];
+    if (event.key === "Home") target = layout.root?.id;
+    if (target) {
+      event.preventDefault();
+      selectAgent(target);
+      setFocusedId(target);
+    }
+  };
+
+  useEffect(() => {
+    if (!useDenseCanvas) return;
+    const canvas = denseCanvasRef.current;
+    if (!canvas) return;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(1, Math.round(viewport.width * pixelRatio));
+    const height = Math.max(1, Math.round(viewport.height * pixelRatio));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const context = canvas.getContext("2d", { alpha: true });
+    if (!context) return;
+
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, viewport.width, viewport.height);
+    context.save();
+    context.translate(rootX + pan.x, rootY + pan.y);
+    context.scale(zoom, zoom);
+    context.translate(-rootX, -rootY);
+
+    const outerRadius = layout.layers.at(-1) ?? 0;
+    context.lineWidth = 1 / zoom;
+    context.strokeStyle = "rgba(255,255,255,0.035)";
+    for (let index = 0; index < 12; index += 1) {
+      const angle = (index / 12) * Math.PI * 2;
+      const point = polarPoint(rootX, rootY, outerRadius, angle, layout.horizontalScale);
+      context.beginPath();
+      context.moveTo(rootX, rootY);
+      context.lineTo(point.x, point.y);
+      context.stroke();
+    }
+
+    const ringBudget = Math.max(8, Math.floor(viewport.height / 22));
+    const ringStride = Math.max(1, Math.ceil(layout.layers.length / ringBudget));
+    for (let index = 0; index < layout.layers.length; index += 1) {
+      if (index % ringStride !== 0 && index !== layout.layers.length - 1) continue;
+      const radius = layout.layers[index];
+      context.beginPath();
+      context.setLineDash([4 / zoom, 7 / zoom]);
+      context.strokeStyle = index % 2 === 0
+        ? "rgba(64,201,255,0.5)"
+        : "rgba(212,255,55,0.45)";
+      context.ellipse(
+        rootX,
+        rootY,
+        radius * layout.horizontalScale,
+        radius,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = "#d9e5e7";
+      context.font = `${Math.max(7 / zoom, 4)}px ui-monospace, monospace`;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(`L${index + 1}`, rootX + 14 / zoom, rootY - radius + 14 / zoom);
+    }
+
+    for (const node of layout.nodes) {
+      if (!node.parentId) continue;
+      const parent = layout.byId.get(node.parentId);
+      if (!parent) continue;
+      const middleRadius = (parent.radius + node.radius) / 2;
+      const sourceAngle = parent.depth === 0 ? node.angle : parent.angle;
+      const sourceControl = polarPoint(rootX, rootY, middleRadius, sourceAngle, layout.horizontalScale);
+      const targetControl = polarPoint(rootX, rootY, middleRadius, node.angle, layout.horizontalScale);
+      const isPath = highlightedPath.has(node.agent.id) && highlightedPath.has(parent.agent.id);
+      const isLive = node.agent.status === "working" || node.agent.status === "testing";
+      context.beginPath();
+      context.moveTo(parent.x, parent.y);
+      context.bezierCurveTo(
+        sourceControl.x,
+        sourceControl.y,
+        targetControl.x,
+        targetControl.y,
+        node.x,
+        node.y,
+      );
+      context.strokeStyle = isPath ? "#d4ff37" : isLive ? "#2de2b4" : "#344149";
+      context.globalAlpha = isPath ? 1 : isLive ? 0.72 : 0.48;
+      context.lineWidth = (isPath ? 1.8 : 0.8) / zoom;
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+
+    const baseRadius = clamp(5 - Math.log10(Math.max(10, layout.nodes.length)), 1.4, 3.2);
+    for (const node of layout.nodes) {
+      const isRoot = node.agent.id === layout.root?.id;
+      const isSelected = node.agent.id === effectiveSelectedId;
+      const isDetailed = node.agent.id === detailId;
+      const inverseOverviewZoom = 1 / Math.min(1, zoom);
+      const radius = (isRoot ? 18 : isSelected || isDetailed ? 6 : baseRadius) * inverseOverviewZoom;
+      context.beginPath();
+      context.arc(node.x, node.y, radius, 0, Math.PI * 2);
+      context.fillStyle = isRoot ? "#0b1114" : CANVAS_STATUS_COLOR[node.agent.status];
+      context.globalAlpha = isRoot ? 1 : node.agent.status === "idle" ? 0.62 : 0.9;
+      context.fill();
+      context.strokeStyle = isSelected ? "#d4ff37" : CANVAS_STATUS_COLOR[node.agent.status];
+      context.lineWidth = (isSelected ? 2 : isRoot ? 1.8 : 0.7) / zoom;
+      context.stroke();
+      if (isRoot || isSelected || isDetailed) {
+        context.globalAlpha = 1;
+        context.fillStyle = isRoot ? "#d4ff37" : "#e4eaec";
+        context.font = `${(isRoot ? 10 : 9) / zoom}px ui-monospace, monospace`;
+        context.textAlign = "center";
+        context.textBaseline = "bottom";
+        context.fillText(
+          isRoot ? "ROOT" : shorten(node.agent.name, 28),
+          node.x,
+          node.y - radius - 5 / zoom,
+        );
+      }
+    }
+    context.globalAlpha = 1;
+    context.restore();
+  }, [
+    detailId,
+    effectiveSelectedId,
+    highlightedPath,
+    layout,
+    pan.x,
+    pan.y,
+    rootX,
+    rootY,
+    useDenseCanvas,
+    viewport.height,
+    viewport.width,
+    zoom,
+  ]);
 
   const tooltipPosition = detailNode
     ? (() => {
@@ -742,10 +1011,14 @@ export function AgentTopology({
             type="button"
             onClick={() =>
               setZoom((value) =>
-                clamp(Number((value - ZOOM_STEP).toFixed(2)), ZOOM_MIN, ZOOM_MAX),
+                clamp(
+                  Number((value - ZOOM_STEP).toFixed(3)),
+                  minimumZoom,
+                  maximumZoom,
+                ),
               )
             }
-            disabled={zoom <= ZOOM_MIN}
+            disabled={zoom <= minimumZoom}
             aria-label="Zoom out"
           >
             &minus;
@@ -762,10 +1035,14 @@ export function AgentTopology({
             type="button"
             onClick={() =>
               setZoom((value) =>
-                clamp(Number((value + ZOOM_STEP).toFixed(2)), ZOOM_MIN, ZOOM_MAX),
+                clamp(
+                  Number((value + ZOOM_STEP).toFixed(3)),
+                  minimumZoom,
+                  maximumZoom,
+                ),
               )
             }
-            disabled={zoom >= ZOOM_MAX}
+            disabled={zoom >= maximumZoom}
             aria-label="Zoom in"
           >
             +
@@ -776,6 +1053,32 @@ export function AgentTopology({
         </div>
 
         {layout.root ? (
+          useDenseCanvas ? (
+          <canvas
+            ref={denseCanvasRef}
+            className={`${styles.canvas}${isPanning ? ` ${styles.canvasPanning}` : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-pressed={effectiveSelectedId !== null}
+            aria-label={`${ariaLabel}: ${layout.nodes.length} agents across ${layout.maxDepth} subagent layers. High-density canvas mode.`}
+            aria-describedby={describedBy}
+            onWheel={handleWheel}
+            onPointerDown={handlePanStart}
+            onPointerMove={handlePanMove}
+            onPointerUp={handlePanEnd}
+            onPointerCancel={handlePanEnd}
+            onPointerLeave={() => {
+              if (!isPanning) setHoveredId(null);
+            }}
+            onFocus={() => setFocusedId(effectiveSelectedId)}
+            onBlur={() => setFocusedId(null)}
+            onKeyDown={handleDenseKeyDown}
+            onDoubleClick={resetView}
+          >
+            Interactive agent topology. Select agents with the pointer or use
+            Left Arrow, Right Arrow, and Home from the keyboard.
+          </canvas>
+          ) : (
           <svg
             className={`${styles.canvas}${isPanning ? ` ${styles.canvasPanning}` : ""}`}
             viewBox={`0 0 ${viewport.width} ${viewport.height}`}
@@ -992,6 +1295,7 @@ export function AgentTopology({
             </g>
             </g>
           </svg>
+          )
         ) : (
           <div className={styles.emptyState} role="status">
             <span>NO ACTIVE AGENTS</span>

@@ -9,12 +9,21 @@ import {
   isWorkspaceStatePayload,
 } from "./workspace-state";
 
-const DATABASE_NAME = "rlm-agent-observatory";
-const DATABASE_VERSION = 1;
+const DATABASE_NAME = "recursopus";
+const LEGACY_DATABASE_NAME = "rlm-agent-observatory";
+const DATABASE_VERSION = 2;
 const STORE_NAME = "workspace-projects";
+const META_STORE_NAME = "recursopus-meta";
+const LEGACY_MIGRATION_KEY = "legacy-rlm-agent-observatory-v1";
 
 interface StoredWorkspaceState extends WorkspaceStateRecord {
   payload: WorkspaceStatePayload;
+}
+
+interface MigrationRecord {
+  key: string;
+  completedAt: string;
+  importedCount: number;
 }
 
 function requestResult<T>(request: IDBRequest<T>): Promise<T> {
@@ -32,7 +41,7 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
   });
 }
 
-function openDatabase(): Promise<IDBDatabase> {
+function openCurrentDatabase(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("This browser does not provide durable IndexedDB storage."));
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
@@ -42,11 +51,85 @@ function openDatabase(): Promise<IDBDatabase> {
         const store = database.createObjectStore(STORE_NAME, { keyPath: "id" });
         store.createIndex("createdAt", "createdAt", { unique: false });
       }
+      if (!database.objectStoreNames.contains(META_STORE_NAME)) {
+        database.createObjectStore(META_STORE_NAME, { keyPath: "key" });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("The local project store could not be opened."));
-    request.onblocked = () => reject(new Error("Close other observatory tabs while the local project store is upgraded."));
+    request.onblocked = () => reject(new Error("Close other Recursopus tabs while the local project store is upgraded."));
   });
+}
+
+function openLegacyDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(LEGACY_DATABASE_NAME);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("The legacy project store could not be opened."));
+    request.onblocked = () => reject(new Error("Close older application tabs while saved projects are migrated."));
+  });
+}
+
+async function legacyDatabaseExists(): Promise<boolean> {
+  const factory = indexedDB as IDBFactory & { databases?: () => Promise<IDBDatabaseInfo[]> };
+  if (typeof factory.databases !== "function") return true;
+  try {
+    return (await factory.databases()).some((database) => database.name === LEGACY_DATABASE_NAME);
+  } catch {
+    return true;
+  }
+}
+
+async function legacyMigrationComplete(database: IDBDatabase): Promise<boolean> {
+  const transaction = database.transaction(META_STORE_NAME, "readonly");
+  const marker = await requestResult<MigrationRecord | undefined>(transaction.objectStore(META_STORE_NAME).get(LEGACY_MIGRATION_KEY));
+  await transactionDone(transaction);
+  return Boolean(marker);
+}
+
+async function readLegacyStates(): Promise<StoredWorkspaceState[]> {
+  if (!(await legacyDatabaseExists())) return [];
+  const database = await openLegacyDatabase();
+  try {
+    if (!database.objectStoreNames.contains(STORE_NAME)) return [];
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    const values = await requestResult(transaction.objectStore(STORE_NAME).getAll());
+    await transactionDone(transaction);
+    return values.filter(isStoredState);
+  } finally {
+    database.close();
+  }
+}
+
+async function migrateLegacyStates(database: IDBDatabase): Promise<void> {
+  if (await legacyMigrationComplete(database)) return;
+  const legacyStates = await readLegacyStates();
+  const transaction = database.transaction([STORE_NAME, META_STORE_NAME], "readwrite");
+  const projectStore = transaction.objectStore(STORE_NAME);
+  const existingKeys = new Set(await requestResult(projectStore.getAllKeys()));
+  let importedCount = 0;
+  for (const state of legacyStates) {
+    if (existingKeys.has(state.id)) continue;
+    projectStore.put(state);
+    importedCount += 1;
+  }
+  transaction.objectStore(META_STORE_NAME).put({
+    key: LEGACY_MIGRATION_KEY,
+    completedAt: new Date().toISOString(),
+    importedCount,
+  } satisfies MigrationRecord);
+  await transactionDone(transaction);
+}
+
+async function openDatabase(): Promise<IDBDatabase> {
+  const database = await openCurrentDatabase();
+  try {
+    await migrateLegacyStates(database);
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 }
 
 function metadata(record: StoredWorkspaceState): WorkspaceStateRecord {

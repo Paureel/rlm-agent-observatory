@@ -6,7 +6,7 @@ The latest `1.x` release and the current `main` branch are supported.
 
 ## Report a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/Paureel/rlm-agent-observatory/security/advisories/new). Do not disclose bridge tokens, credentials, private prompts, tool payloads, saved project files, local paths, or daemon identifiers in a public issue.
+Use [GitHub private vulnerability reporting](https://github.com/Paureel/recursopus/security/advisories/new). Do not disclose bridge tokens, credentials, private prompts, tool payloads, saved project files, local paths, or daemon identifiers in a public issue.
 
 Include a minimal synthetic reproduction, affected revision, impact, and suggested mitigation if known. You should receive an acknowledgement within seven days.
 

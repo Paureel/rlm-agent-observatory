@@ -5,7 +5,7 @@ export default function Loading() {
     <main className={styles.shell} aria-busy="true" aria-live="polite">
       <section className={styles.panel}>
         <div className={styles.mark}>RLM</div>
-        <p className={styles.eyebrow}>RLM AGENT OBSERVATORY</p>
+        <p className={styles.eyebrow}>RECURSOPUS</p>
         <h1>Preparing the investigation surface.</h1>
         <p>Restoring the application shell and local project index.</p>
         <div className={styles.loader} />

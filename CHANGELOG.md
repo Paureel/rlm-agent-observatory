@@ -18,7 +18,7 @@ All notable changes will be documented here. This project follows [Semantic Vers
 
 ### Changed
 
-- Independent product identity: RLM Agent Observatory.
+- Independent product identity established, now named Recursopus.
 - Visual updates are coalesced under bursty telemetry to reduce flicker while the reducer remains current.
 - Production output is loopback-bound, health-probed, standalone-capable, and independent of hosted platform bindings.
 

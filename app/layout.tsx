@@ -11,24 +11,26 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     metadataBase: baseUrl,
     title: {
-      default: "RLM Agent Observatory",
-      template: "%s · RLM Agent Observatory",
+      default: "Recursopus",
+      template: "%s · Recursopus",
     },
     description:
-      "An independent live observability interface compatible with large, deeply nested Prime Agent runs.",
+      "Inspect deep and wide recursive agent swarms, replay every run, and visualize learned knowledge in real time.",
     icons: {
-      icon: "/brand/rlm-agent-observatory.svg",
-      shortcut: "/brand/rlm-agent-observatory.svg",
+      icon: "/brand/recursopus.svg",
+      shortcut: "/brand/recursopus.svg",
     },
     openGraph: {
-      title: "RLM Agent Observatory",
-      description: "Independent Prime Agent-compatible observability. Agent runs, made legible.",
+      title: "Recursopus",
+      description: "Inspect deep and wide recursive agent swarms, replay every run, and visualize learned knowledge in real time.",
       type: "website",
+      images: [{ url: "/brand/recursopus-social.png", width: 2048, height: 682, alt: "Recursopus recursive agent swarm" }],
     },
     twitter: {
-      card: "summary",
-      title: "RLM Agent Observatory",
-      description: "Independent Prime Agent-compatible observability. Agent runs, made legible.",
+      card: "summary_large_image",
+      title: "Recursopus",
+      description: "Inspect deep and wide recursive agent swarms, replay every run, and visualize learned knowledge in real time.",
+      images: ["/brand/recursopus-social.png"],
     },
   };
 }

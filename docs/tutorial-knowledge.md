@@ -13,7 +13,7 @@ Only durable records present in Prime’s structured continual-harness state are
 
 Subagents are topology entities, not durable knowledge, and therefore are not a Knowledge category.
 
-The observatory does not parse a final answer, headings such as “Memories,” transcript prose, tool output, or the run prompt into knowledge. This prevents gauntlet-specific text from being misrepresented as native harness state.
+Recursopus does not parse a final answer, headings such as “Memories,” transcript prose, tool output, or the run prompt into knowledge. This prevents gauntlet-specific text from being misrepresented as native harness state.
 
 ## Explore the registry
 

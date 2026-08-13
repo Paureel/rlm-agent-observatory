@@ -190,6 +190,9 @@ function rootWorkMode(rootSummary: SessionSummary, snapshot: AgentConnectionSnap
   // Prime's session roster owns run-level liveness. AgentConnection snapshots
   // can retain an active tool name after the run has already published its
   // final answer and gone idle; never let that stale detail resurrect work.
+  // The roster owns run-level liveness and also publishes compaction directly.
+  // Prefer it over a potentially stale attachment state on either edge.
+  if (rootSummary.isCompacting) return "compacting";
   if (rootSummary.activity === "idle") return "idle";
   const state = snapshot.state;
   if (state.isCompacting) return "compacting";
@@ -264,6 +267,11 @@ export function deriveAgentNameFromAssignment(assignment: string): string | unde
   const compact = assignment.replace(/\s+/g, " ").trim();
   if (!compact) return undefined;
 
+  const explicitRuntimeName = compact.match(
+    /^You are (?:the\s+)?(?:exact\s+)?depth[- ]\d+\s+(?:child|branch)\s+named\s+[`'"]?([A-Za-z0-9][A-Za-z0-9-]*)(?:[`'"]|\s|,|\.|$)/i,
+  )?.[1];
+  if (explicitRuntimeName) return displayCaseRole(explicitRuntimeName);
+
   const explicitPatterns = [
     /^You are (?:Branch [A-Z0-9-]+\s*\/\s*)?Agent\s+\d+[A-Za-z]?,\s*(.+?)(?=\s+in\s+Branch|\s+\(|\.|$)/i,
     /^Agent\s+\d+[A-Za-z]?:\s*(.+?)(?=\s+in\s+Branch|\s+\(|\.|$)/i,
@@ -275,20 +283,7 @@ export function deriveAgentNameFromAssignment(assignment: string): string | unde
     if (role) return role;
   }
 
-  const keywordRoles: ReadonlyArray<readonly [RegExp, string]> = [
-    [/mechanistic[- ]evidence|mechanistic evidence chains/i, "Mechanistic Evidence Analyst"],
-    [/prior[- ]art/i, "Prior-Art Analyst"],
-    [/factorial.{0,24}citation|citation.{0,24}factorial/i, "Factorial & Citation Auditor"],
-    [/pathway[- ]oriented|pathway.{0,24}(?:search|evidence)/i, "Pathway Evidence Searcher"],
-    [/pharmacolog(?:ical|y).{0,32}interaction/i, "Pharmacological Interaction Specialist"],
-    [/genetic interaction recovery/i, "Genetic Interaction Recovery Specialist"],
-    [/(?:three[- ]factor|higher[- ]order).{0,40}genetic interaction/i, "Higher-Order Genetic Searcher"],
-    [/novel synthetic[- ]lethal/i, "Novel Synthetic-Lethality Researcher"],
-    [/mechanistic hypothesis/i, "Mechanistic Hypothesis Generator"],
-    [/independent reproduction.{0,32}(?:audit|adversarial)/i, "Independent Reproduction Auditor"],
-    [/adversarial.{0,20}audit|audit novelty/i, "Adversarial Novelty Auditor"],
-  ];
-  return keywordRoles.find(([pattern]) => pattern.test(compact))?.[1];
+  return undefined;
 }
 
 function uniqueAgentLabel(
@@ -302,13 +297,21 @@ function uniqueAgentLabel(
 }
 
 function isGenericSubagentLabel(value: string | undefined): boolean {
-  return !value || /^(?:Subagent\s+\d+|child agent)$/i.test(value);
+  return !value || /^(?:Subagent(?:\s+\d+|\s*\u00b7\s*\d+)?|child agent)$/i.test(value);
 }
 
 interface ChildProjection {
   agents: DashboardAgent[];
   statuses: DashboardStatus[];
+  tasks: DashboardTask[];
   childIdToAgentId: Map<string, string>;
+}
+
+function safeRuntimeSummary(value: string | undefined, maximum = 280): string | undefined {
+  if (!value) return undefined;
+  const compact = redactCredentialText(value).replace(/\s+/g, " ").trim();
+  if (!compact) return undefined;
+  return compact.length > maximum ? `${compact.slice(0, maximum - 3).trimEnd()}...` : compact;
 }
 
 function normalizeChildren(
@@ -337,6 +340,7 @@ function normalizeChildren(
 
   const agents: DashboardAgent[] = [];
   const statuses: DashboardStatus[] = [];
+  const tasks: DashboardTask[] = [];
   const usedLabels = new Set<string>();
   children.forEach((child, index) => {
     const id = childIdToAgentId.get(child.id)!;
@@ -350,8 +354,16 @@ function normalizeChildren(
       : modelParts[0]
         ? { id: modelParts[0], selector: child.model }
         : undefined;
-    const preferredLabel = deriveAgentNameFromAssignment(child.label) ?? `Subagent ${index + 1}`;
+    const assignmentRole = deriveAgentNameFromAssignment(child.label);
+    const sessionRole = safeRoleCandidate(child.sessionName ?? "");
+    // Prime's explicit runtime session name is the canonical identity. An
+    // assignment-derived label is only a fallback for unnamed/generic workers;
+    // otherwise an older task-registry heuristic can silently rename a reused
+    // logical role after reconnect or across continual-harness iterations.
+    const role = sessionRole ?? assignmentRole;
+    const preferredLabel = role ?? `Subagent ${index + 1}`;
     const label = uniqueAgentLabel(preferredLabel, usedLabels);
+    const task = safeRuntimeSummary(child.recap) ?? (role ? `${role} assignment` : "Task not yet recapped");
     usedLabels.add(label);
     agents.push({
       id,
@@ -361,6 +373,12 @@ function normalizeChildren(
       depth,
       kind: "subagent",
       label,
+      role: role ?? "Subagent",
+      task,
+      sessionName: safeRuntimeSummary(child.sessionName, 120),
+      registeredAt: observedAt,
+      lastSeenAt: observedAt,
+      identitySource: sessionRole ? "session_name" : assignmentRole ? "assignment" : "runtime",
       lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
       childStatus: child.status,
       model,
@@ -372,8 +390,16 @@ function normalizeChildren(
       ...(child.activity?.toolName ? { toolName: child.activity.toolName } : {}),
       evidence: childStatusEvidence(child),
     });
+    tasks.push({
+      id: opaqueId("task", `${rootPublicId}\0${child.id}`),
+      agentId: parentAgentId,
+      kind: "rlm_task",
+      state: child.status,
+      label: task,
+      childAgentId: id,
+    });
   });
-  return { agents, statuses, childIdToAgentId };
+  return { agents, statuses, tasks, childIdToAgentId };
 }
 
 const MAX_OUTPUT_CHARS = 48_000;
@@ -616,7 +642,18 @@ export function normalizeSnapshot(
     activeSessionId: rootSummary.activeSessionId ? opaqueId("active", rootSummary.activeSessionId) : undefined,
     depth: 0,
     kind: "root",
-    label: "Prime Agent root",
+    label: safeRuntimeSummary(rootSummary.sessionName, 120) ?? "Prime Agent root",
+    role: "Root coordinator",
+    task: safeRuntimeSummary(rootSummary.summary) ?? "Root run coordination",
+    sessionName: safeRuntimeSummary(rootSummary.sessionName, 120),
+    registeredAt: rootSummary.created ?? observedAt,
+    lastSeenAt: rootSummary.lastActivityAt ?? rootSummary.modified ?? observedAt,
+    identitySource: rootSummary.sessionName ? "session_name" : "root",
+    workerState: rootSummary.workerState,
+    diagnostics: rootSummary.diagnostics?.slice(0, 20).map((diagnostic) => ({
+      severity: diagnostic.type,
+      message: safeRuntimeSummary(diagnostic.message, 500) ?? "Runtime diagnostic",
+    })),
     lifecycle: rootSummary.lifecycle ?? "unknown",
     model: modelProjection(snapshot.state.model),
   };
@@ -655,6 +692,8 @@ export function normalizeSnapshot(
     rootPublicId,
     snapshot: {
       rootAgentId,
+      currentAgentIds: [rootAgent, ...children.agents].map((agent) => agent.id),
+      historySource: "live_observer",
       agents: [rootAgent, ...children.agents],
       statuses: [rootStatus, ...children.statuses],
       statusHistory: [rootStatus, ...children.statuses],
@@ -666,7 +705,7 @@ export function normalizeSnapshot(
       ),
       tools,
       knowledge: normalizeHarnessKnowledge(rootSummary, snapshot, rootPublicId, observedAt),
-      tasks: normalizeTasks(rootAgentId, snapshot),
+      tasks: [...normalizeTasks(rootAgentId, snapshot), ...children.tasks],
       usage: normalizeUsage(rootPublicId, rootAgentId, children.childIdToAgentId, stats, contextTree),
     },
   };
@@ -780,6 +819,28 @@ export function normalizeConnectionEvent(
     agent_start: "thinking",
     agent_end: "idle",
   };
+  if (type === "compaction_end") {
+    const failed = sessionEvent.errorSeverity === "error" && sessionEvent.willRetry !== true;
+    const mode: WorkMode = failed ? "failed" : sessionEvent.willRetry === true ? "retrying" : "thinking";
+    return [{
+      type: "status.upsert",
+      status: {
+        agentId: rootAgentId,
+        mode,
+        since: observedAt,
+        evidence: {
+          source: "daemon",
+          confidence: "exact",
+          signals: [
+            "compaction_end",
+            `aborted=${sessionEvent.aborted === true}`,
+            `willRetry=${sessionEvent.willRetry === true}`,
+            `severity=${typeof sessionEvent.errorSeverity === "string" ? sessionEvent.errorSeverity : "none"}`,
+          ],
+        },
+      },
+    }];
+  }
   const mode = modes[type];
   if (mode) {
     return [{
@@ -816,13 +877,15 @@ export function normalizeRlmChildUpdate(
       : undefined;
   const fallbackLabel = `Subagent ${projection.agents.filter((item) => item.kind === "subagent").length + 1}`;
   const derivedLabel = deriveAgentNameFromAssignment(child.label);
-  const preferredLabel = derivedLabel ?? existing?.label ?? fallbackLabel;
+  const sessionRole = safeRoleCandidate(child.sessionName ?? "");
+  const role = sessionRole ?? derivedLabel ?? existing?.role;
+  const preferredLabel = role ?? existing?.label ?? fallbackLabel;
   const otherLabels = new Set(
     projection.agents
       .filter((item) => item.id !== id)
       .map((item) => item.label),
   );
-  const label = existing && !isGenericSubagentLabel(existing.label) && derivedLabel === undefined
+  const label = existing && !isGenericSubagentLabel(existing.label) && !sessionRole && derivedLabel === undefined
     ? existing.label
     : uniqueAgentLabel(preferredLabel, otherLabels);
   const agent: DashboardAgent = {
@@ -833,6 +896,12 @@ export function normalizeRlmChildUpdate(
     depth: parent ? parent.depth + 1 : existing?.depth ?? 1,
     kind: "subagent",
     label,
+    role: role ?? "Subagent",
+    task: safeRuntimeSummary(child.recap) ?? existing?.task ?? (role ? `${role} assignment` : "Task not yet recapped"),
+    sessionName: safeRuntimeSummary(child.sessionName, 120) ?? existing?.sessionName,
+    registeredAt: existing?.registeredAt ?? observedAt,
+    lastSeenAt: observedAt,
+    identitySource: sessionRole ? "session_name" : derivedLabel ? "assignment" : existing?.identitySource ?? "runtime",
     lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
     childStatus: child.status,
     model: model ?? existing?.model,
@@ -844,7 +913,15 @@ export function normalizeRlmChildUpdate(
     ...(child.activity?.toolName ? { toolName: child.activity.toolName } : {}),
     evidence: childStatusEvidence(child),
   };
-  return [{ type: "agent.upsert", agent }, { type: "status.upsert", status }];
+  const task: DashboardTask = {
+    id: opaqueId("task", `${rootPublicId}\0${child.id}`),
+    agentId: parentAgentId,
+    kind: "rlm_task",
+    state: child.status,
+    label: agent.task ?? agent.role ?? agent.label,
+    childAgentId: id,
+  };
+  return [{ type: "agent.upsert", agent }, { type: "status.upsert", status }, { type: "task.upsert", task }];
 }
 
 function replaceByKey<T>(items: readonly T[], incoming: T, key: (value: T) => string): T[] {

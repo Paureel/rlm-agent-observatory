@@ -1,6 +1,6 @@
 # Documentation
 
-Use this index as the operator and contributor handbook for RLM Agent Observatory.
+Use this index as the operator and contributor handbook for Recursopus.
 
 ## Start here
 
@@ -9,6 +9,7 @@ Use this index as the operator and contributor handbook for RLM Agent Observator
 3. [Investigate and replay](tutorial-investigation.md) — correlate topology, timeline, activity, transcript, and trace.
 4. [Durable knowledge](tutorial-knowledge.md) — understand what Prime emits and what the registry deliberately excludes.
 5. [Save and restore a project](tutorial-save-and-replay.md) — checkpoint the whole run and knowledge state together.
+6. [Launch a transactional run](run-controller.md) — preflight authentication, declare topology and phases, and recover safely.
 
 ## Reference
 

@@ -5,7 +5,7 @@ import styles from "./status.module.css";
 
 export default function ErrorBoundary({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
-    console.error("RLM Agent Observatory render failure", { message: error.message, digest: error.digest });
+    console.error("Recursopus render failure", { message: error.message, digest: error.digest });
   }, [error]);
 
   return (

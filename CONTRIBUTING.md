@@ -1,18 +1,18 @@
 # Contributing
 
-Thank you for improving RLM Agent Observatory. Changes are judged on data integrity, operator legibility under load, accessibility, and a strict separation from the Prime Agent dependency checkout.
+Thank you for improving Recursopus. Changes are judged on data integrity, operator legibility under load, accessibility, and a strict separation from the Prime Agent dependency checkout.
 
 ## Set up
 
 ```bash
-git clone https://github.com/Paureel/rlm-agent-observatory.git
-cd rlm-agent-observatory
+git clone https://github.com/Paureel/recursopus.git
+cd recursopus
 npm install
 npm run doctor
 npm run dev
 ```
 
-`npm install` creates `upstream/prime-agent` as an ignored, pinned dependency. Never force-add anything under `upstream/` and never make an observatory change in that checkout. If upstream behavior must change, open a separate contribution in the Prime Agent repository.
+`npm install` creates `upstream/prime-agent` as an ignored, pinned dependency. Never force-add anything under `upstream/` and never make a Recursopus change in that checkout. If upstream behavior must change, open a separate contribution in the Prime Agent repository.
 
 ## Make a change
 

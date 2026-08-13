@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: 22.13.0
           cache: npm
-      - name: Install observatory and pinned Prime dependency
+      - name: Install Recursopus and pinned Prime dependency
         run: npm ci
       - name: Run release verification suite
         run: npm run verify

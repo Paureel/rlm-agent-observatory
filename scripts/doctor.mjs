@@ -38,4 +38,4 @@ if (results.some((result) => !result.ok)) {
   process.exit(1);
 }
 
-process.stdout.write("\nRLM Agent Observatory is ready. Use `npm run dev`, or `npm run build` followed by `npm start` for production.\n");
+process.stdout.write("\nRecursopus is ready. Use `npm run dev`, or `npm run build` followed by `npm start` for production.\n");

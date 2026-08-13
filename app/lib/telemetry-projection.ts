@@ -87,6 +87,13 @@ export interface TelemetryAgentNode {
   depth: number;
   kind: DashboardAgent["kind"];
   label: string;
+  role: string | null;
+  task: string | null;
+  sessionName: string | null;
+  registeredAt: ProjectionTime;
+  lastSeenAt: ProjectionTime;
+  identitySource: DashboardAgent["identitySource"] | "unknown";
+  workerState: DashboardAgent["workerState"] | "unknown";
   lifecycle: DashboardAgent["lifecycle"];
   childStatus: NonNullable<DashboardAgent["childStatus"]> | "unknown";
   model: TelemetryModelIdentity | null;
@@ -547,11 +554,35 @@ export function projectDashboardSnapshot(
     snapshot.statuses.map((status) => [status.agentId, status]),
   );
   const childrenByParent = new Map<string, string[]>();
+  const usageByAgent = new Map<string, DashboardSnapshot["usage"]>();
+  const messageKeysByAgent = new Map<string, string[]>();
+  const toolKeysByAgent = new Map<string, string[]>();
+  const taskKeysByAgent = new Map<string, string[]>();
   for (const agent of snapshot.agents) {
     if (!agent.parentAgentId) continue;
     const children = childrenByParent.get(agent.parentAgentId) ?? [];
     children.push(agent.id);
     childrenByParent.set(agent.parentAgentId, children);
+  }
+  for (const entry of snapshot.usage) {
+    const entries = usageByAgent.get(entry.agentId) ?? [];
+    entries.push(entry);
+    usageByAgent.set(entry.agentId, entries);
+  }
+  for (const message of snapshot.messages) {
+    const keys = messageKeysByAgent.get(message.agentId) ?? [];
+    keys.push(telemetryMessageKey(message.agentId, message.id));
+    messageKeysByAgent.set(message.agentId, keys);
+  }
+  for (const tool of snapshot.tools) {
+    const keys = toolKeysByAgent.get(tool.agentId) ?? [];
+    keys.push(telemetryToolKey(tool.agentId, tool.id));
+    toolKeysByAgent.set(tool.agentId, keys);
+  }
+  for (const task of snapshot.tasks) {
+    const keys = taskKeysByAgent.get(task.agentId) ?? [];
+    keys.push(telemetryTaskKey(task.agentId, task.id));
+    taskKeysByAgent.set(task.agentId, keys);
   }
 
   const agentNodes = snapshot.agents
@@ -563,8 +594,7 @@ export function projectDashboardSnapshot(
       const children = (childrenByParent.get(agent.id) ?? [])
         .slice()
         .sort((left, right) => left.localeCompare(right));
-      const usage = snapshot.usage
-        .filter((entry) => entry.agentId === agent.id)
+      const usage = (usageByAgent.get(agent.id) ?? [])
         .map(normalizeUsage)
         .sort((left, right) => left.key.localeCompare(right.key));
       const subject = entityReference("agent", agent.id, agent.id);
@@ -593,6 +623,13 @@ export function projectDashboardSnapshot(
         depth: agent.depth,
         kind: agent.kind,
         label: agent.label,
+        role: agent.role ?? null,
+        task: agent.task ?? null,
+        sessionName: agent.sessionName ?? null,
+        registeredAt: agent.registeredAt ? exactProjectionTime(agent.registeredAt) : unknownProjectionTime(),
+        lastSeenAt: agent.lastSeenAt ? exactProjectionTime(agent.lastSeenAt) : unknownProjectionTime(),
+        identitySource: agent.identitySource ?? "unknown",
+        workerState: agent.workerState ?? "unknown",
         lifecycle: agent.lifecycle,
         childStatus: agent.childStatus ?? "unknown",
         model: agent.model
@@ -621,15 +658,9 @@ export function projectDashboardSnapshot(
               toolKey: null,
               evidenceKeys: [],
             },
-        messageKeys: snapshot.messages
-          .filter((message) => message.agentId === agent.id)
-          .map((message) => telemetryMessageKey(message.agentId, message.id)),
-        toolKeys: snapshot.tools
-          .filter((tool) => tool.agentId === agent.id)
-          .map((tool) => telemetryToolKey(tool.agentId, tool.id)),
-        taskKeys: snapshot.tasks
-          .filter((task) => task.agentId === agent.id)
-          .map((task) => telemetryTaskKey(task.agentId, task.id)),
+        messageKeys: messageKeysByAgent.get(agent.id) ?? [],
+        toolKeys: toolKeysByAgent.get(agent.id) ?? [],
+        taskKeys: taskKeysByAgent.get(agent.id) ?? [],
         usage,
         evidenceKeys: evidenceBySubject.get(subject.key) ?? [],
       };

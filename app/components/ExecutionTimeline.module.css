@@ -483,6 +483,11 @@
   position: relative;
 }
 
+.virtualSpacer {
+  width: 1px;
+  pointer-events: none;
+}
+
 .agentRow {
   position: relative;
   min-height: 34px;
@@ -994,7 +999,7 @@
 .filterButton { height: 25px; font-size: 10px; }
 .filterBar { min-height: 35px; }
 .rulerRow { height: 32px; }
-.agentRow { min-height: 42px; }
+.agentRow { height: 42px; min-height: 42px; }
 .agentTrack { min-height: 41px; }
 .agentGlyph { width: 26px; height: 26px; }
 .eventSpan { top: 10px; height: 21px; }

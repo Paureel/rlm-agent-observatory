@@ -1,6 +1,6 @@
 # Agent Blueprint Designer
 
-Agent Blueprint Designer is a standalone, loopback-only application for designing an agent and subagent tree before an RLM Agent Observatory run starts. It does not import or render the observatory dashboard.
+Agent Blueprint Designer is a standalone, loopback-only application for designing an agent and subagent tree before a Recursopus run starts. It does not import or render the observatory dashboard.
 
 The app asks the locally installed Codex CLI to turn a problem statement into a compact `rlm-topology-intent@1` family contract. A deterministic local expander converts that intent and the global budgets into an editable `rlm-agent-blueprint@1` contract. The visual editor then lets an operator inspect and change every role, parent, allocation range, spawn/stop rule, model, effort, tool allowance, output requirement, and dependency before exporting the result.
 

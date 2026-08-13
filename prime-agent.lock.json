@@ -2,5 +2,6 @@
   "repository": "https://github.com/PrimeIntellect-ai/prime-agent.git",
   "revision": "a18809e00ea30638584d87b3afea7285a9d7296c",
   "version": "0.7.1",
+  "openaiCodexProtocolVersion": "0.146.0",
   "installDirectory": "upstream/prime-agent"
 }

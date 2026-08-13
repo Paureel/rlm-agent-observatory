@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  LEGACY_RLM_WORKSPACE_STATE_SCHEMA,
+  LEGACY_WORKSPACE_PROJECT_FILE_SCHEMA,
   WORKSPACE_PROJECT_FILE_SCHEMA,
   WORKSPACE_STATE_SCHEMA,
   isWorkspaceStatePayload,
@@ -55,6 +57,20 @@ test("project files round-trip through the versioned portable format", () => {
   const restored = parseWorkspaceProjectFile(serialized);
   assert.equal(restored.name, "Release checkpoint");
   assert.deepEqual(restored.payload, fixture());
+});
+
+test("pre-Recursopus project files remain importable", () => {
+  const payload = structuredClone(fixture()) as WorkspaceProjectState;
+  payload.schema = LEGACY_RLM_WORKSPACE_STATE_SCHEMA;
+  const serialized = JSON.stringify({
+    schema: LEGACY_WORKSPACE_PROJECT_FILE_SCHEMA,
+    exportedAt: "2026-08-10T12:00:00.000Z",
+    name: "Legacy checkpoint",
+    payload,
+  });
+  const restored = parseWorkspaceProjectFile(serialized);
+  assert.equal(restored.name, "Legacy checkpoint");
+  assert.equal(restored.payload.schema, LEGACY_RLM_WORKSPACE_STATE_SCHEMA);
 });
 
 test("project validation rejects retired knowledge categories and unsafe dimensions", () => {

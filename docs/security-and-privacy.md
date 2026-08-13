@@ -1,6 +1,6 @@
 # Security and privacy
 
-The observatory is designed for a trusted local operator, not as a public telemetry service.
+Recursopus is designed for a trusted local operator, not as a public telemetry service.
 
 ## Controls
 
