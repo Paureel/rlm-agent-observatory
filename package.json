@@ -68,7 +68,7 @@
     "react-server-dom-webpack": "19.2.6",
     "strip-json-comments": "3.1.1",
     "tailwindcss": "4.2.1",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "typescript-eslint": "8.59.3",
     "vinext": "1.0.0-beta.2",
     "vite": "8.0.13"
