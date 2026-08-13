@@ -22,45 +22,6 @@
 
 Recursopus turns [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent)'s public daemon stream into one unified operational view: circular topology, synchronized execution history, structured activity, per-agent transcript output, causal inspection, durable knowledge, and complete project save/load. It currently works with Prime Agent only. Support for other recursive-agent frameworks is planned.
 
-## Design a run before launch
-
-[`designer/`](designer/) contains Agent Blueprint Designer, a separate application that launches independently from the observatory. Describe a problem, let the local Codex CLI draft an agent/subagent topology, edit fixed and dynamic allocation constraints visually, and export a versioned `.rlm-blueprint.json` launch contract for future runtime integration.
-
-```bash
-cd designer
-npm install
-npm run dev
-```
-
-Its virtual canvas supports thousand-level depth and hundreds of sibling branches through viewport culling and semantic zoom. The designer and observatory share no UI runtime or stored state; their only planned handoff is the validated blueprint file.
-
-### Planning flow
-
-The planner keeps semantic design and deterministic expansion separate. Codex proposes compact role families from the mission, while the local expander turns explicit items, ranges, per-parent roles, and chains into a concrete graph. Every generated node remains inspectable and editable before export.
-
-```mermaid
-flowchart LR
-    A["Mission and operating envelope"] --> B["Local Codex planner"]
-    B --> C["Compact topology intent"]
-    C --> D["Deterministic local expander"]
-    D --> E["Visual contract editor"]
-    E --> F["Validated blueprint"]
-    E --> G["Fixed roles and dependencies"]
-    E --> H["Bounded dynamic spawn policies"]
-    E --> I["Models, tools, budgets, and outputs"]
-    F -. future launcher handoff .-> J["Prime Agent runtime"]
-```
-
-The full workspace keeps the mission envelope, topology, navigation controls, and selected node contract visible together. Large plans use viewport culling and semantic zoom instead of mounting one interface element per agent.
-
-[![Agent Blueprint Designer showing the mission envelope, recursive topology, and root node contract](docs/images/tutorial-blueprint-overview.png)](docs/images/tutorial-blueprint-overview.png)
-
-Dynamic roles are explicit runtime policies, not vague annotations. The contract inspector exposes the minimum and maximum population, spawn condition, stop condition, tool allowance, output requirements, dependencies, and inherited model settings.
-
-[![Agent Blueprint Designer showing a bounded dynamic market cartographer role and its spawn policy](docs/images/tutorial-blueprint-dynamic-role.png)](docs/images/tutorial-blueprint-dynamic-role.png)
-
-See the [designer guide](designer/README.md) for topology semantics, large-canvas navigation, blueprint validation, and independent production commands.
-
 ## What you can inspect
 
 - Recursive topology that remains legible across wide fan-out and deep nesting.
@@ -125,6 +86,67 @@ Open the complete Dashboard URL printed by the bridge, not bare `localhost:3000`
 Choose `POOL HEALTH` to reconcile Prime's published roster with child-task ownership. It separates orphan, lease, cleanup, and topology failures from workers that are merely waiting. A compaction that stops advancing is escalated through the bounded recovery policy instead of leaving the workflow silently stalled.
 
 Saved projects remain in browser IndexedDB unless explicitly exported. Both saved projects and exported files can contain prompts and credential-filtered tool payloads, so treat them as sensitive data.
+
+## Visual dashboard tutorial
+
+This walkthrough uses a completed TriSL-Cancer synthetic-lethality research run restored as one immutable project. The captured state contains 15 recursively organized agents, three execution layers, 16 replayable spans, and 13 first-class Prime harness knowledge records. The same dashboard controls work while a run is active.
+
+### 1. Read the whole run at a glance
+
+The overview is Recursopus's primary workspace. It keeps the recursive topology, historical execution timeline, activity stream, run health, and selected-agent inspector synchronized. Drag the topology to pan, use the mouse wheel to zoom around the pointer, and choose `FIT` to recenter the root-anchored execution rings.
+
+[![Completed recursive Prime Agent run in the Recursopus dashboard with topology, execution timeline, activity, and inspector](docs/images/tutorial-overview.png)](docs/images/tutorial-overview.png)
+
+### 2. Inspect one agent and its emitted output
+
+Select a node in the topology or an agent row in the timeline, then open the inspector's `OUTPUT` tab. The transcript remains attached to that agent and visibly separates full prompts, assistant commentary, final answers, protected-reasoning markers, tool arguments, tool results, and errors.
+
+[![Selected root agent transcript with classified tool results, final output, and protected-reasoning marker](docs/images/tutorial-agent-output.png)](docs/images/tutorial-agent-output.png)
+
+### 3. Investigate durable knowledge from the same run
+
+Choose `KN` in the left rail. Knowledge is not a separate project. It is the structured Prime harness state linked to the active or restored run. Filter durable classes, search by title, source, trigger, or tag, inspect provenance, or choose `EXPORT TO EXCEL` for the complete metadata-rich workbook.
+
+[![Knowledge dashboard showing connected durable categories, searchable registry, timeline, and inspector](docs/images/tutorial-knowledge.png)](docs/images/tutorial-knowledge.png)
+
+### 4. Save, export, and restore the complete workspace
+
+Choose `SAVE / LOAD` from either `OV` or `KN`, name the checkpoint, and select `SAVE CURRENT`. One atomic project contains the run projection, topology, execution history, activity, transcript, selection, filters, replay cursor, and durable knowledge. `EXPORT` creates a portable `.recursopus.json` backup, and `IMPORT PROJECT` restores it in another compatible browser profile.
+
+[![Project Vault containing a complete run, knowledge state, and replay history](docs/images/tutorial-project-vault.png)](docs/images/tutorial-project-vault.png)
+
+## Optional companion: plan a topology before launch
+
+The dashboard is the core Recursopus product. [`designer/`](designer/) is an optional, separately launched companion for planning a run before it starts. It can draft an agent/subagent topology through the local Codex CLI, edit fixed and dynamic allocation constraints visually, and export a versioned `.rlm-blueprint.json` contract for future runtime integration. The dashboard does not require the designer.
+
+```bash
+cd designer
+npm install
+npm run dev
+```
+
+The planner keeps semantic design and deterministic expansion separate. Codex proposes compact role families from the mission, while the local expander turns explicit items, ranges, per-parent roles, and chains into a concrete graph. Every generated node remains inspectable and editable before export.
+
+```mermaid
+flowchart LR
+    A["Mission and operating envelope"] --> B["Local Codex planner"]
+    B --> C["Compact topology intent"]
+    C --> D["Deterministic local expander"]
+    D --> E["Visual contract editor"]
+    E --> F["Validated blueprint"]
+    E --> G["Fixed roles and dependencies"]
+    E --> H["Bounded dynamic spawn policies"]
+    E --> I["Models, tools, budgets, and outputs"]
+    F -. future launcher handoff .-> J["Prime Agent runtime"]
+```
+
+Its virtual canvas supports thousand-level depth and hundreds of sibling branches through viewport culling and semantic zoom. Dynamic roles expose population bounds, spawn and stop conditions, tools, outputs, dependencies, and inherited model settings.
+
+[![Agent Blueprint Designer showing the mission envelope, recursive topology, and root node contract](docs/images/tutorial-blueprint-overview.png)](docs/images/tutorial-blueprint-overview.png)
+
+[![Agent Blueprint Designer showing a bounded dynamic role and its spawn policy](docs/images/tutorial-blueprint-dynamic-role.png)](docs/images/tutorial-blueprint-dynamic-role.png)
+
+See the [designer guide](designer/README.md) for topology semantics, large-canvas navigation, blueprint validation, and independent production commands.
 
 ## Repository boundary
 
