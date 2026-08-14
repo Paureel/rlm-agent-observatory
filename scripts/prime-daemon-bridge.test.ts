@@ -13,7 +13,11 @@ import {
 } from "./prime-daemon-contract.js";
 import type { SessionSummary } from "../upstream/prime-agent/packages/coding-agent/src/modes/daemon/daemon-session-list.js";
 import type { AgentConnectionSnapshot } from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/types.js";
-import { mergeDashboardSnapshotHistory } from "../app/lib/prime-telemetry.js";
+import {
+  compactDashboardSnapshot,
+  mergeDashboardSnapshotHistory,
+  PRIME_TELEMETRY_RETENTION,
+} from "../app/lib/prime-telemetry.js";
 import { projectDashboardSnapshot } from "../app/lib/telemetry-projection.js";
 import { deriveKnowledgeFromRun } from "../app/lib/run-knowledge.js";
 
@@ -455,4 +459,29 @@ test("rlm child updates are bounded upserts, not replacement snapshots", () => {
   assert.equal(payloads.some((payload) => payload.type === "snapshot.replace"), false);
   assert.equal(payloads[0]?.type === "agent.upsert" ? payloads[0].agent.label : undefined, "Verification Specialist");
   assert.equal(JSON.stringify(payloads).includes("PRIVATE ASSIGNMENT BODY"), false);
+});
+
+test("large transcript projections are bounded by estimated heap bytes and keep every agent's newest row", () => {
+  const { summary, snapshot } = fixture();
+  const normalized = normalizeSnapshot(summary, snapshot, "2026-08-09T20:00:00.000Z").snapshot;
+  const agents = Array.from({ length: 64 }, (_value, index) => `agent-${index}`);
+  const messages = Array.from({ length: 900 }, (_value, index) => ({
+    id: `large-${index}`,
+    agentId: agents[index % agents.length],
+    role: "tool" as const,
+    at: new Date(1_700_000_000_000 + index).toISOString(),
+    phase: "final" as const,
+    text: "x".repeat(48_000),
+    rawKind: "tool-result",
+    contentKind: "tool_result" as const,
+    sensitivity: "sensitive" as const,
+  }));
+  const compacted = compactDashboardSnapshot({ ...normalized, messages });
+  assert.ok(compacted.messages.length < messages.length);
+  assert.ok(compacted.messages.length <= PRIME_TELEMETRY_RETENTION.messages);
+  for (const agentId of agents) {
+    const expected = messages.findLast((message) => message.agentId === agentId)?.id;
+    const actual = compacted.messages.findLast((message) => message.agentId === agentId)?.id;
+    assert.equal(actual, expected);
+  }
 });

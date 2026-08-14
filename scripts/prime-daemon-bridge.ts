@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { getHeapStatistics } from "node:v8";
 
 import { createCliSubprocessEnv, createCliSubprocessLaunchSpec } from "../upstream/prime-agent/packages/coding-agent/src/cli/subprocess-launch.js";
 import { ORPHAN_PROCESS_JOURNAL_ENV } from "../upstream/prime-agent/packages/coding-agent/src/core/orphan-process-journal.js";
@@ -28,9 +29,16 @@ import type {
   AgentConnectionSnapshot,
 } from "../upstream/prime-agent/packages/coding-agent/src/modes/agent-connection/types.js";
 import type { DashboardEnvelope, DashboardPayload, DashboardSnapshot } from "../app/lib/prime-telemetry.js";
-import { mergeDashboardSnapshotHistory } from "../app/lib/prime-telemetry.js";
+import {
+  compactDashboardSnapshot,
+  mergeDashboardSnapshotHistory,
+} from "../app/lib/prime-telemetry.js";
 import { deriveAgentPoolHealth } from "../app/lib/agent-pool-health.js";
-import { nextRosterPollDelay, type RunRetentionPolicy } from "./run-controller-contract.js";
+import {
+  nextRosterPollDelay,
+  type RecursopusRunState,
+  type RunRetentionPolicy,
+} from "./run-controller-contract.js";
 import { BridgeHistoryStore, readRunState, resolveRuntimeDirectory } from "./run-state-store.js";
 import {
   applyDashboardPayload,
@@ -55,6 +63,8 @@ const ROSTER_STALE_MS = 30_000;
 const USAGE_POLL_MS = 10_000;
 const SSE_HEARTBEAT_MS = 15_000;
 const DAEMON_START_TIMEOUT_MS = 15_000;
+const MEMORY_WATCH_MS = 30_000;
+const GRACEFUL_RESTART_HEAP_RATIO = 0.82;
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PRIME_CLI_ENTRYPOINT = resolve(
   REPOSITORY_ROOT,
@@ -312,7 +322,12 @@ class RootAttachment {
     });
     const attachment = new RootAttachment(summary, connection, bridge);
     const persisted = previousProjection ?? await bridge.history.loadProjection(attachment.publicRootId);
-    if (persisted) attachment.projection = { ...persisted, historySource: "live_and_persisted" };
+    if (persisted) {
+      attachment.projection = compactDashboardSnapshot({
+        ...persisted,
+        historySource: "live_and_persisted",
+      });
+    }
     const [snapshot, stats, contextTree] = await Promise.all([
       connection.getInitialSnapshot(),
       connection.getSessionStats().catch(() => undefined),
@@ -334,9 +349,9 @@ class RootAttachment {
     contextTree?: Awaited<ReturnType<DaemonAgentConnection["getContextTree"]>>,
   ): void {
     const normalized = normalizeSnapshot(this.summary, snapshot, new Date().toISOString(), stats, contextTree);
-    this.projection = this.projection
+    this.projection = compactDashboardSnapshot(this.projection
       ? mergeDashboardSnapshotHistory(this.projection, normalized.snapshot)
-      : normalized.snapshot;
+      : normalized.snapshot);
     this.projection = this.bridge.enrichProjection(this.projection);
     this.primeCursor = mergeCursorWithoutRegression(this.primeCursor, snapshot.lastEventCursor);
     if (reason === "resync") this.emitPayload({ type: "snapshot.replace", snapshot: this.projection, reason });
@@ -457,7 +472,7 @@ class RootAttachment {
 
   emitPayload(payload: DashboardPayload): void {
     if (payload.type !== "stream.reset" && payload.type !== "session.closed") {
-      this.projection = applyDashboardPayload(this.projection, payload);
+      this.projection = compactDashboardSnapshot(applyDashboardPayload(this.projection, payload));
     }
     this.sequence += 1;
     const envelope = makeEnvelope(
@@ -567,6 +582,7 @@ class PrimeDaemonBridge {
   private persistenceHealth: Awaited<ReturnType<BridgeHistoryStore["health"]>> | null = null;
   private runControl?: DashboardSnapshot["runControl"];
   private runControlFingerprint?: string;
+  private runState?: RecursopusRunState;
   private daemonRecovery?: Promise<void>;
   private closing = false;
   private unsubscribeRaw?: () => void;
@@ -752,6 +768,7 @@ class PrimeDaemonBridge {
     const fingerprint = `${state.updatedAt}:${state.continuationRevision}:${state.currentPhase}`;
     if (fingerprint === this.runControlFingerprint) return;
     this.runControlFingerprint = fingerprint;
+    this.runState = state;
     this.runControl = {
       schema: "recursopus-run-state@1",
       runId: state.runId,
@@ -766,7 +783,59 @@ class PrimeDaemonBridge {
   }
 
   enrichProjection(snapshot: DashboardSnapshot): DashboardSnapshot {
-    return this.runControl ? { ...snapshot, runControl: this.runControl } : snapshot;
+    if (!this.runControl || !this.runState?.execution) return this.runControl ? { ...snapshot, runControl: this.runControl } : snapshot;
+    const state = this.runState;
+    const roles = new Map(state.topology?.roles.map((role) => [role.id, role]) ?? []);
+    const agentForRole = (roleId: string) => {
+      const role = roles.get(roleId);
+      if (role?.parentRoleId === null) return snapshot.agents.find((agent) => agent.id === snapshot.rootAgentId);
+      return snapshot.agents.find((agent) => (
+        agent.sessionName === roleId
+        || agent.role === roleId
+        || agent.role === role?.runtimeName
+        || agent.label === role?.runtimeName
+      ));
+    };
+    const controllerTasks = state.execution.assignments.flatMap((assignment) => {
+      const agent = agentForRole(assignment.roleId);
+      if (!agent) return [];
+      const attempt = assignment.attempts.at(-1);
+      return [{
+        id: opaqueId("controller-task", assignment.id),
+        agentId: agent.parentAgentId ?? agent.id,
+        kind: "controller_assignment" as const,
+        state: assignment.state,
+        label: `${assignment.runtimeName}: ${assignment.task}`,
+        childAgentId: agent.id,
+        assignmentId: assignment.id,
+        ...(attempt ? { attemptId: attempt.id } : {}),
+        attemptCount: assignment.attempts.length,
+        resultVerified: assignment.state === "result_verified" || assignment.state === "complete",
+      }];
+    });
+    const executionKnowledge = state.execution.knowledge.map((knowledge) => ({
+      id: `execution:${knowledge.key}`,
+      type: knowledge.type,
+      title: knowledge.title,
+      sourceAgent: roles.get(knowledge.sourceRoleId)?.runtimeName ?? knowledge.sourceRoleId,
+      sourceRun: state.runId,
+      trigger: knowledge.sourceAssignmentId ?? "Prime native continual harness",
+      outcome: knowledge.reusedByAssignmentIds.length > 0
+        ? `Verified reuse in ${knowledge.reusedByAssignmentIds.length} later assignment(s)`
+        : "Versioned native harness knowledge captured",
+      content: knowledge.content,
+      tags: ["verified-lineage", knowledge.scope, knowledge.sourceRoleId, knowledge.contentDigest.slice(0, 12)],
+      version: knowledge.version,
+      updatedAt: knowledge.learnedAt,
+    }));
+    const knowledgeById = new Map((snapshot.knowledge ?? []).map((item) => [item.id, item]));
+    for (const item of executionKnowledge) knowledgeById.set(item.id, item);
+    return {
+      ...snapshot,
+      runControl: this.runControl,
+      tasks: [...snapshot.tasks.filter((task) => task.kind !== "controller_assignment"), ...controllerTasks],
+      knowledge: [...knowledgeById.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)),
+    };
   }
 
   async refreshRoster(
@@ -913,6 +982,8 @@ class PrimeDaemonBridge {
 
   health(): unknown {
     const rosterAgeMs = this.lastRosterSuccessAt ? Math.max(0, Date.now() - Date.parse(this.lastRosterSuccessAt)) : null;
+    const memory = process.memoryUsage();
+    const heapLimit = getHeapStatistics().heap_size_limit;
     return {
       ok: this.client.isConnected,
       source: "daemon",
@@ -954,6 +1025,15 @@ class PrimeDaemonBridge {
         state: rosterAgeMs !== null && rosterAgeMs <= ROSTER_STALE_MS ? "current" : "temporarily_stale",
       },
       persistence: this.persistenceHealth,
+      memory: {
+        heapUsed: memory.heapUsed,
+        heapTotal: memory.heapTotal,
+        heapLimit,
+        rss: memory.rss,
+        external: memory.external,
+        heapRatio: heapLimit > 0 ? memory.heapUsed / heapLimit : null,
+        gracefulRestartRatio: GRACEFUL_RESTART_HEAP_RATIO,
+      },
       lastError: this.lastError,
     };
   }
@@ -1059,10 +1139,27 @@ async function main(): Promise<void> {
   process.stdout.write(`Dashboard: ${dashboardUrl}\n`);
   process.stdout.write(`CORS: ${ALLOWED_ORIGIN}; bind: ${HOST}; transcript: prompts + credential-filtered tool payloads; reasoning protected\n`);
 
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(memoryTimer);
     server.close();
     await bridge.close();
   };
+  const memoryTimer = setInterval(() => {
+    const heapLimit = getHeapStatistics().heap_size_limit;
+    const heapUsed = process.memoryUsage().heapUsed;
+    if (heapLimit <= 0 || heapUsed / heapLimit < GRACEFUL_RESTART_HEAP_RATIO || shuttingDown) return;
+    process.stderr.write(
+      `[recursopus] telemetry bridge heap reached ${Math.round((heapUsed / heapLimit) * 100)}%; `
+      + "checkpointing and requesting a supervised restart.\n",
+    );
+    const forcedExit = setTimeout(() => process.exit(75), 10_000);
+    forcedExit.unref();
+    void shutdown().finally(() => process.exit(75));
+  }, MEMORY_WATCH_MS);
+  memoryTimer.unref();
   process.once("SIGINT", () => void shutdown().finally(() => process.exit(0)));
   process.once("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
 }

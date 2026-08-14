@@ -133,6 +133,18 @@ export type DashboardTask =
   | {
       id: string;
       agentId: string;
+      kind: "controller_assignment";
+      state: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete";
+      label: string;
+      childAgentId?: string;
+      assignmentId: string;
+      attemptId?: string;
+      attemptCount: number;
+      resultVerified: boolean;
+    }
+  | {
+      id: string;
+      agentId: string;
       kind: "session_action";
       state: "queued" | "preparing" | "committing" | "running" | "done";
       label: string;
@@ -448,6 +460,15 @@ function isTask(value: unknown): value is DashboardTask {
   if (!isRecord(value) || !hasTaskBase(value)) return false;
 
   switch (value.kind) {
+    case "controller_assignment":
+      return (
+        isOneOf(value.state, ["created", "assigned", "working", "result_submitted", "result_verified", "complete"]) &&
+        isOptional(value.childAgentId, isString) &&
+        isString(value.assignmentId) &&
+        isOptional(value.attemptId, isString) &&
+        isNonNegativeNumber(value.attemptCount) &&
+        typeof value.resultVerified === "boolean"
+      );
     case "session_action":
       return isOneOf(value.state, [
         "queued",
@@ -942,27 +963,122 @@ function upsertTool(
 }
 
 export const PRIME_TELEMETRY_RETENTION = {
-  messages: 25_000,
-  statusObservations: 100_000,
-  tools: 25_000,
+  messages: 12_000,
+  messageHeapBytes: 32 * 1024 * 1024,
+  statusObservations: 50_000,
+  statusHeapBytes: 16 * 1024 * 1024,
+  tools: 8_000,
+  toolHeapBytes: 8 * 1024 * 1024,
 } as const;
 
 function retainLatestPerAgent<T extends { agentId: string }>(
   items: readonly T[],
   recentLimit: number,
+  heapByteLimit = Number.POSITIVE_INFINITY,
+  estimateHeapBytes: (item: T) => number = () => 1,
 ): T[] {
-  if (items.length <= recentLimit) return items.slice();
+  if (items.length === 0) return [];
+  let totalBytes = 0;
+  if (items.length <= recentLimit) {
+    for (const item of items) totalBytes += estimateHeapBytes(item);
+    if (totalBytes <= heapByteLimit) return items.slice();
+  }
   const keep = new Set<number>();
   const seenAgents = new Set<string>();
+  let retainedBytes = 0;
+
+  // Every agent keeps its newest observation, even when a very wide swarm is
+  // larger than the ordinary recent-item budget. This prevents compaction from
+  // making a live worker disappear from the transcript or timeline.
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (!seenAgents.has(item.agentId)) {
       seenAgents.add(item.agentId);
       keep.add(index);
+      retainedBytes += estimateHeapBytes(item);
     }
-    if (index >= items.length - recentLimit) keep.add(index);
+  }
+
+  // Fill the remaining budget newest-first. Count and byte ceilings are both
+  // necessary: tool results are individually bounded, but thousands of large
+  // results can otherwise still exhaust V8's heap during snapshot merges.
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (keep.has(index)) continue;
+    if (keep.size >= recentLimit) break;
+    const bytes = estimateHeapBytes(items[index]);
+    if (retainedBytes + bytes > heapByteLimit) continue;
+    keep.add(index);
+    retainedBytes += bytes;
   }
   return items.filter((_item, index) => keep.has(index));
+}
+
+function stringHeapBytes(value: string | undefined): number {
+  return value ? value.length * 2 : 0;
+}
+
+function messageHeapBytes(message: DashboardMessage): number {
+  return 320
+    + stringHeapBytes(message.id)
+    + stringHeapBytes(message.agentId)
+    + stringHeapBytes(message.at)
+    + stringHeapBytes(message.text)
+    + stringHeapBytes(message.label)
+    + stringHeapBytes(message.rawKind)
+    + (message.toolCallIds?.reduce((sum, id) => sum + stringHeapBytes(id), 0) ?? 0);
+}
+
+function statusHeapBytes(status: DashboardStatus): number {
+  return 320
+    + stringHeapBytes(status.agentId)
+    + stringHeapBytes(status.since)
+    + stringHeapBytes(status.toolCallId)
+    + stringHeapBytes(status.toolName)
+    + status.evidence.signals.reduce((sum, signal) => sum + stringHeapBytes(signal), 0);
+}
+
+function toolHeapBytes(tool: DashboardToolRun): number {
+  return 384
+    + stringHeapBytes(tool.id)
+    + stringHeapBytes(tool.agentId)
+    + stringHeapBytes(tool.name)
+    + stringHeapBytes(tool.startedAt)
+    + stringHeapBytes(tool.endedAt)
+    + stringHeapBytes(tool.argumentSummary)
+    + stringHeapBytes(tool.outputSummary)
+    + tool.evidence.signals.reduce((sum, signal) => sum + stringHeapBytes(signal), 0);
+}
+
+/**
+ * Bound the live projection by both item count and estimated V8 heap bytes.
+ * Persisted journals remain the durable source; this projection is the fast,
+ * reconnectable working set used by the bridge and browser.
+ */
+export function compactDashboardSnapshot(snapshot: DashboardSnapshot): DashboardSnapshot {
+  const statusHistory = retainLatestPerAgent(
+    snapshot.statusHistory ?? snapshot.statuses,
+    PRIME_TELEMETRY_RETENTION.statusObservations,
+    PRIME_TELEMETRY_RETENTION.statusHeapBytes,
+    statusHeapBytes,
+  );
+  const messages = retainLatestPerAgent(
+    snapshot.messages,
+    PRIME_TELEMETRY_RETENTION.messages,
+    PRIME_TELEMETRY_RETENTION.messageHeapBytes,
+    messageHeapBytes,
+  );
+  const tools = retainLatestPerAgent(
+    snapshot.tools,
+    PRIME_TELEMETRY_RETENTION.tools,
+    PRIME_TELEMETRY_RETENTION.toolHeapBytes,
+    toolHeapBytes,
+  );
+  if (
+    statusHistory.length === (snapshot.statusHistory ?? snapshot.statuses).length
+    && messages.length === snapshot.messages.length
+    && tools.length === snapshot.tools.length
+  ) return snapshot;
+  return { ...snapshot, statusHistory, messages, tools };
 }
 
 function upsertStatusHistory(
@@ -974,9 +1090,12 @@ function upsertStatusHistory(
     incoming,
     dashboardStatusHistoryKey,
   );
-  return next.length > PRIME_TELEMETRY_RETENTION.statusObservations
-    ? retainLatestPerAgent(next, PRIME_TELEMETRY_RETENTION.statusObservations)
-    : next;
+  return retainLatestPerAgent(
+    next,
+    PRIME_TELEMETRY_RETENTION.statusObservations,
+    PRIME_TELEMETRY_RETENTION.statusHeapBytes,
+    statusHeapBytes,
+  );
 }
 
 /** Preserve run history across same-run daemon replacement snapshots. */
@@ -1026,6 +1145,8 @@ export function mergeDashboardSnapshotHistory(
   statusHistory = retainLatestPerAgent(
     statusHistory,
     PRIME_TELEMETRY_RETENTION.statusObservations,
+    PRIME_TELEMETRY_RETENTION.statusHeapBytes,
+    statusHeapBytes,
   );
 
   const agents = mergeByKey(previous.agents, incoming.agents, dashboardAgentKey, mergeDashboardAgent);
@@ -1039,6 +1160,8 @@ export function mergeDashboardSnapshotHistory(
         : next,
     ),
     PRIME_TELEMETRY_RETENTION.messages,
+    PRIME_TELEMETRY_RETENTION.messageHeapBytes,
+    messageHeapBytes,
   );
   // A replacement snapshot is the authoritative set of currently open tool
   // calls. Drop a prior queued/running observation when it disappears instead
@@ -1060,6 +1183,8 @@ export function mergeDashboardSnapshotHistory(
         : next,
     ),
     PRIME_TELEMETRY_RETENTION.tools,
+    PRIME_TELEMETRY_RETENTION.toolHeapBytes,
+    toolHeapBytes,
   );
   return {
     ...incoming,
@@ -1120,6 +1245,8 @@ function payloadSnapshot(
         messages: retainLatestPerAgent(
           upsertMessage(snapshot.messages, payload.message),
           PRIME_TELEMETRY_RETENTION.messages,
+          PRIME_TELEMETRY_RETENTION.messageHeapBytes,
+          messageHeapBytes,
         ),
       };
     case "tool.upsert":
@@ -1128,6 +1255,8 @@ function payloadSnapshot(
         tools: retainLatestPerAgent(
           upsertTool(snapshot.tools, payload.tool),
           PRIME_TELEMETRY_RETENTION.tools,
+          PRIME_TELEMETRY_RETENTION.toolHeapBytes,
+          toolHeapBytes,
         ),
       };
     case "task.upsert":

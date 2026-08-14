@@ -42,6 +42,7 @@ export interface AgentRegistryEntry {
   lifecycle: DashboardAgent["lifecycle"];
   childStatus: DashboardAgent["childStatus"] | "unknown";
   mode: WorkMode | "unknown";
+  workLifecycle: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete" | "runtime_only";
   leaseState: "attached" | "missing" | "not_required";
   leaseId: string | null;
   registeredAt: string | null;
@@ -79,6 +80,14 @@ export interface AgentPoolHealth {
     topologyMismatches: number;
     compacting: number;
     stalledCompactions: number;
+    work: {
+      created: number;
+      assigned: number;
+      working: number;
+      resultSubmitted: number;
+      resultVerified: number;
+      complete: number;
+    };
   };
 }
 
@@ -89,7 +98,8 @@ const WAITING_MODES = new Set<WorkMode>([
   "waiting_for_input",
   "waiting_on_model",
 ]);
-const TERMINAL_TASK_STATES = new Set(["done", "error", "cancelled"]);
+const TERMINAL_TASK_STATES = new Set(["done", "error", "cancelled", "complete"]);
+const ACTIVE_TASK_STATES = new Set(["queued", "preparing", "committing", "running", "assigned", "working", "result_submitted", "result_verified"]);
 const GENERIC_AGENT_NAME = /^(?:subagent\s+\d+|child agent)$/i;
 
 function timestamp(value: string | undefined | null): number | null {
@@ -109,8 +119,17 @@ function formatDuration(value: number): string {
   return `${(value / 3_600_000).toFixed(1)}h`;
 }
 
-function rlmTasks(snapshot: DashboardSnapshot): Array<Extract<DashboardTask, { kind: "rlm_task" }>> {
-  return snapshot.tasks.filter((task): task is Extract<DashboardTask, { kind: "rlm_task" }> => task.kind === "rlm_task");
+type PlannedAgentTask =
+  | Extract<DashboardTask, { kind: "rlm_task" }>
+  | Extract<DashboardTask, { kind: "controller_assignment" }>;
+
+function plannedAgentTasks(snapshot: DashboardSnapshot): PlannedAgentTask[] {
+  const verified = snapshot.tasks.filter(
+    (task): task is Extract<DashboardTask, { kind: "controller_assignment" }> => task.kind === "controller_assignment",
+  );
+  return verified.length > 0
+    ? verified
+    : snapshot.tasks.filter((task): task is Extract<DashboardTask, { kind: "rlm_task" }> => task.kind === "rlm_task");
 }
 
 function issue(
@@ -181,7 +200,7 @@ export function deriveAgentPoolHealth(
   const now = timestamp(observedAt) ?? Date.now();
   const agentsById = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
   const statusesByAgent = new Map(snapshot.statuses.map((status) => [status.agentId, status]));
-  const plannedTasks = rlmTasks(snapshot);
+  const plannedTasks = plannedAgentTasks(snapshot);
   const plannedByChild = new Map(
     plannedTasks.flatMap((task) => task.childAgentId ? [[task.childAgentId, task] as const] : []),
   );
@@ -217,6 +236,7 @@ export function deriveAgentPoolHealth(
       lifecycle: agent.lifecycle,
       childStatus: agent.childStatus ?? "unknown",
       mode: status?.mode ?? "unknown",
+      workLifecycle: planned?.kind === "controller_assignment" ? planned.state : "runtime_only",
       leaseState,
       leaseId: agent.activeSessionId ?? null,
       registeredAt: agent.registeredAt ?? null,
@@ -301,12 +321,12 @@ export function deriveAgentPoolHealth(
 
   for (const task of plannedTasks) {
     if (!task.childAgentId) {
-      if (task.state === "queued" || task.state === "running") {
+      if (ACTIVE_TASK_STATES.has(task.state)) {
         issue(issues, observedAt, "missing_relationship", "warning", task.agentId, "Planned child has no runtime identity", "A parent task is active but has not been linked to a child agent ID.", [`task=${task.id}`, `state=${task.state}`]);
       }
       continue;
     }
-    if (!agentsById.has(task.childAgentId) && (task.state === "queued" || task.state === "running")) {
+    if (!agentsById.has(task.childAgentId) && ACTIVE_TASK_STATES.has(task.state)) {
       issue(issues, observedAt, "topology_mismatch", "critical", task.agentId, "Planned worker is absent", "The task registry expects an active child that is missing from the actual roster.", [`task=${task.id}`, `plannedChild=${task.childAgentId}`, `plannedParent=${task.agentId}`, `state=${task.state}`]);
     }
   }
@@ -327,7 +347,7 @@ export function deriveAgentPoolHealth(
     counts: {
       total: registry.length,
       live: registry.filter((entry) => entry.lifecycle === "live" || entry.childStatus === "running" || entry.childStatus === "queued").length,
-      planned: plannedTasks.filter((task) => task.state === "queued" || task.state === "running").length,
+      planned: plannedTasks.filter((task) => ACTIVE_TASK_STATES.has(task.state)).length,
       actualRelationships: snapshot.agents.filter((agent) => agent.kind === "subagent" && Boolean(agent.parentAgentId && agentsById.has(agent.parentAgentId))).length,
       plannedRelationships: plannedTasks.filter((task) => Boolean(task.childAgentId)).length,
       orphaned: count("orphaned_agent"),
@@ -337,6 +357,14 @@ export function deriveAgentPoolHealth(
       topologyMismatches: count("topology_mismatch") + count("missing_relationship"),
       compacting: registry.filter((entry) => entry.mode === "compacting").length,
       stalledCompactions: count("stalled_compaction"),
+      work: {
+        created: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "created").length,
+        assigned: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "assigned").length,
+        working: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "working").length,
+        resultSubmitted: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "result_submitted").length,
+        resultVerified: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "result_verified").length,
+        complete: plannedTasks.filter((task) => task.kind === "controller_assignment" && task.state === "complete").length,
+      },
     },
   };
 }

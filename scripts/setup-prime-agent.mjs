@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { configurePrimeOAuthCompatibility } from "./configure-prime-oauth.mjs";
+import { applyPrimeRecoveryCompatibility } from "./apply-prime-recovery-compat.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const lockPath = resolve(repositoryRoot, "prime-agent.lock.json");
@@ -102,6 +103,10 @@ if (!existsSync(runtimeEntry) || args.has("--force")) {
     cwd: installRoot,
     env: { ...process.env, HUSKY: "0" },
   });
+}
+
+if (applyPrimeRecoveryCompatibility(installRoot)) {
+  process.stdout.write("Applied Recursopus Windows worker-recovery compatibility to the pinned Prime checkout.\n");
 }
 
 try {

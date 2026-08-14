@@ -12,6 +12,7 @@ import {
   createRunState,
   evaluateCleanupBarrier,
   evaluateCompactionWatchdog,
+  isTransientDaemonWorkerError,
   mergeAgentRegistries,
   nextRosterPollDelay,
   resolveRootStart,
@@ -41,6 +42,14 @@ const snapshot: DashboardSnapshot = {
 };
 
 test("P2 controller chaos gate recovers without duplicating work or losing replay", async () => {
+  assert.equal(isTransientDaemonWorkerError(new Error("Session worker is recovering")), true);
+  assert.equal(isTransientDaemonWorkerError(new Error("Session worker is not connected")), true);
+  assert.equal(isTransientDaemonWorkerError(new Error("Duplicate snapshot abc did not match cached bytes")), true);
+  assert.equal(
+    isTransientDaemonWorkerError(new Error('Timed out after 30000ms waiting for the Prime Agent daemon response to "get_connection_state".')),
+    true,
+  );
+  assert.equal(isTransientDaemonWorkerError(new Error("Permission denied")), false);
   const runtime = await mkdtemp(join(tmpdir(), "recursopus-chaos-"));
   const specification = validateRunSpecification({
     schema: RECURSOPUS_RUN_SPEC_SCHEMA,

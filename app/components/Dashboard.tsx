@@ -8,7 +8,7 @@ import ExecutionTimeline, {
   type ExecutionTimelineAgent,
   type ExecutionTimelineEvent,
 } from "./ExecutionTimeline";
-import AgentTopology from "./AgentTopology";
+import AgentTopology, { type AgentNode } from "./AgentTopology";
 import AgentPoolHealthPanel from "./AgentPoolHealthPanel";
 import {
   activitySeed,
@@ -44,6 +44,52 @@ const statusLabel = {
 };
 
 type InspectorTab = "overview" | "output" | "trace" | "context";
+
+type DeclaredTopologyRole = {
+  id: string;
+  runtimeName: string;
+  parentRoleId: string | null;
+  depth: number;
+};
+
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function declaredTopologyRoles(manifest: unknown): DeclaredTopologyRole[] {
+  const topology = objectRecord(objectRecord(manifest)?.topology);
+  const roles = topology?.roles;
+  if (!Array.isArray(roles)) return [];
+  const parsed: DeclaredTopologyRole[] = [];
+  for (const value of roles) {
+    const role = objectRecord(value);
+    if (
+      !role
+      || typeof role.id !== "string"
+      || typeof role.runtimeName !== "string"
+      || (role.parentRoleId !== null && typeof role.parentRoleId !== "string")
+      || typeof role.depth !== "number"
+    ) continue;
+    parsed.push({
+      id: role.id,
+      runtimeName: role.runtimeName,
+      parentRoleId: role.parentRoleId,
+      depth: role.depth,
+    });
+  }
+  return parsed;
+}
+
+function topologyRepresentativeScore(node: TelemetryAgentNode): number {
+  const failed = node.childStatus === "error" || node.currentStatus.mode === "failed";
+  if (failed) return node.identity.activeSessionId ? 10 : 0;
+  if (node.identity.activeSessionId) return 100;
+  if (node.lifecycle === "live") return 80;
+  if (node.childStatus === "done" || node.currentStatus.mode === "completed") return 60;
+  return 20;
+}
 
 const kindGlyph: Record<ActivityKind, string> = {
   code: "±",
@@ -459,6 +505,10 @@ export function Dashboard() {
     () => telemetryProjection?.agentNodes ?? [],
     [telemetryProjection],
   );
+  const topologyManifestRoles = useMemo(
+    () => declaredTopologyRoles(effectiveTelemetryState.snapshot?.runControl?.manifest),
+    [effectiveTelemetryState.snapshot?.runControl?.manifest],
+  );
   const daemonNodeById = useMemo(
     () => new Map(daemonNodes.map((node) => [node.id, node])),
     [daemonNodes],
@@ -507,32 +557,85 @@ export function Dashboard() {
     return grouped;
   }, [effectiveTelemetryState.snapshot?.messages]);
   const daemonRootId = telemetryProjection?.metadata.rootAgentId ?? "";
-  const daemonTopologyAgents = useMemo(() => daemonNodes.map((node) => {
-    const usage = selectUsage(node);
-    const historicalSpan = investigationTime === null
-      ? null
-      : spanAtTime(daemonSpansByAgent.get(node.id) ?? [], investigationTime);
-    const historicalStatus = historicalSpan
-      ? activityStatus[timelineTypeFromSpan(historicalSpan)]
-      : "idle" as const;
-    return {
-      id: node.id,
-      parentId: node.parentAgentId,
-      name: node.label,
-      role: node.role ?? (node.kind === "root" ? "Root agent" : "Subagent"),
-      status: investigationTime === null ? statusFromMode(node.currentStatus.mode) : historicalStatus,
-      activity: investigationTime === null
-        ? titleFromMode(node.currentStatus.mode)
-        : historicalSpan?.label ?? (historicalSpan ? titleFromMode(String(historicalSpan.state)) : "No activity at cursor"),
-      model: modelLabel(node) ?? undefined,
-      tokens: usageTokens(usage) ?? undefined,
-      started: node.currentStatus.since.iso ?? undefined,
+  const daemonTopologyAgents = useMemo<AgentNode[]>(() => {
+    const projectNode = (node: TelemetryAgentNode): AgentNode => {
+      const usage = selectUsage(node);
+      const historicalSpan = investigationTime === null
+        ? null
+        : spanAtTime(daemonSpansByAgent.get(node.id) ?? [], investigationTime);
+      const historicalStatus = historicalSpan
+        ? activityStatus[timelineTypeFromSpan(historicalSpan)]
+        : "idle" as const;
+      return {
+        id: node.id,
+        parentId: node.parentAgentId,
+        name: node.label,
+        role: node.role ?? (node.kind === "root" ? "Root agent" : "Subagent"),
+        status: investigationTime === null ? statusFromMode(node.currentStatus.mode) : historicalStatus,
+        activity: investigationTime === null
+          ? titleFromMode(node.currentStatus.mode)
+          : historicalSpan?.label ?? (historicalSpan ? titleFromMode(String(historicalSpan.state)) : "No activity at cursor"),
+        model: modelLabel(node) ?? undefined,
+        tokens: usageTokens(usage) ?? undefined,
+        started: node.currentStatus.since.iso ?? undefined,
+      };
     };
-  }), [daemonNodes, daemonSpansByAgent, investigationTime]);
+    if (topologyManifestRoles.length === 0) return daemonNodes.map(projectNode);
+
+    const nodesBySessionName = new Map<string, TelemetryAgentNode[]>();
+    for (const node of daemonNodes) {
+      if (!node.sessionName) continue;
+      const candidates = nodesBySessionName.get(node.sessionName) ?? [];
+      candidates.push(node);
+      nodesBySessionName.set(node.sessionName, candidates);
+    }
+    const representativeByRoleId = new Map<string, TelemetryAgentNode>();
+    for (const role of topologyManifestRoles) {
+      const candidates = role.parentRoleId === null
+        ? daemonNodes.filter((node) => node.kind === "root")
+        : nodesBySessionName.get(role.id) ?? nodesBySessionName.get(role.runtimeName) ?? [];
+      const representative = candidates.slice().sort((left, right) => (
+        topologyRepresentativeScore(right) - topologyRepresentativeScore(left)
+        || (right.lastSeenAt.epochMs ?? 0) - (left.lastSeenAt.epochMs ?? 0)
+        || right.id.localeCompare(left.id)
+      ))[0];
+      if (representative) representativeByRoleId.set(role.id, representative);
+    }
+    const runIdentity = effectiveTelemetryState.snapshot?.runControl?.runId ?? daemonRootId;
+    const idByRoleId = new Map(topologyManifestRoles.map((role) => [
+      role.id,
+      representativeByRoleId.get(role.id)?.id ?? `planned:${runIdentity}:${role.id}`,
+    ]));
+    return topologyManifestRoles.map((role): AgentNode => {
+      const representative = representativeByRoleId.get(role.id);
+      const projected = representative ? projectNode(representative) : null;
+      return {
+        id: idByRoleId.get(role.id)!,
+        parentId: role.parentRoleId ? idByRoleId.get(role.parentRoleId) ?? null : null,
+        name: role.runtimeName,
+        role: role.id,
+        status: projected?.status ?? "waiting",
+        activity: projected?.activity ?? "Awaiting topology admission",
+        model: projected?.model,
+        tokens: projected?.tokens,
+        started: projected?.started,
+      };
+    });
+  }, [
+    daemonNodes,
+    daemonRootId,
+    daemonSpansByAgent,
+    effectiveTelemetryState.snapshot?.runControl?.runId,
+    investigationTime,
+    topologyManifestRoles,
+  ]);
   const daemonTopologyAgentById = useMemo(
     () => new Map(daemonTopologyAgents.map((agent) => [agent.id, agent])),
     [daemonTopologyAgents],
   );
+  const topologyLayerCount = topologyManifestRoles.length > 0
+    ? Math.max(0, ...topologyManifestRoles.map((role) => role.depth))
+    : Math.max(0, ...daemonNodes.map((node) => node.depth));
   const daemonTimelineAgents = useMemo<ExecutionTimelineAgent[]>(() => daemonNodes.map((node) => {
     const projectedNode = daemonTopologyAgentById.get(node.id);
     return {
@@ -936,7 +1039,7 @@ export function Dashboard() {
         </div>
         <div className={styles.topMetrics}>
           <Metric label="ELAPSED" value={hasDaemonProjection ? "unknown" : "—"} />
-          <Metric label="AGENTS" value={hasDaemonProjection ? String(daemonNodes.length) : "—"} />
+          <Metric label="AGENTS" value={hasDaemonProjection ? String(daemonTopologyAgents.length) : "—"} />
           <Metric label="ACTIVE" value={hasDaemonProjection ? String(daemonViewActiveCount) : "—"} />
           <Metric label="TOKENS" value={hasDaemonProjection ? daemonTokenTotal === null ? "unknown" : (daemonTokenTotal / 1000).toFixed(1) : "—"} unit={hasDaemonProjection && daemonTokenTotal !== null ? "K" : undefined} />
           <Metric label="SIGNALS" value={hasDaemonProjection ? String(daemonViewSignalCount) : "—"} alert={hasDaemonProjection && daemonViewSignalCount > 0} />
@@ -1024,10 +1127,10 @@ export function Dashboard() {
 
         <section className={styles.topologyPanel}>
           <div className={styles.panelHeader}>
-            <div><span className={styles.sectionIndex}>01</span><b>{topologyView === "health" ? "AGENT POOL HEALTH" : "AGENT TOPOLOGY"}</b><em>{topologyView === "health" && agentPoolHealth ? `${agentPoolHealth.counts.plannedRelationships} PLANNED · ${agentPoolHealth.counts.actualRelationships} ACTUAL` : hasDaemonProjection ? `${daemonNodes.length} NODES · ${Math.max(0, ...daemonNodes.map((node) => node.depth))} LAYERS` : "20 NODES · 5 LAYERS"}</em></div>
+            <div><span className={styles.sectionIndex}>01</span><b>{topologyView === "health" ? "AGENT POOL HEALTH" : "AGENT TOPOLOGY"}</b><em>{topologyView === "health" && agentPoolHealth ? `${agentPoolHealth.counts.plannedRelationships} PLANNED · ${agentPoolHealth.counts.actualRelationships} ACTUAL` : hasDaemonProjection ? `${daemonTopologyAgents.length} ${topologyManifestRoles.length > 0 ? "LOGICAL ROLES" : "NODES"} · ${topologyLayerCount} LAYERS` : "20 NODES · 5 LAYERS"}</em></div>
             <div className={styles.headerControls}>
               <span><i className={styles.workingSwatch} />{hasDaemonProjection ? daemonViewActiveCount : 12} active</span>
-              <span><i className={styles.waitingSwatch} />{hasDaemonProjection ? daemonNodes.filter((node) => statusFromMode(node.currentStatus.mode) === "waiting").length : 3} waiting</span>
+              <span><i className={styles.waitingSwatch} />{hasDaemonProjection ? daemonTopologyAgents.filter((node) => node.status === "waiting").length : 3} waiting</span>
               <span><i className={styles.errorSwatch} />{hasDaemonProjection ? daemonViewSignalCount : 2} signals</span>
               <button type="button" className={topologyView === "map" ? styles.segmentActive : undefined} onClick={() => setTopologyView("map")}>LIVE MAP</button>
               <button type="button" className={topologyView === "health" ? styles.segmentActive : undefined} onClick={() => setTopologyView("health")}>POOL HEALTH</button>
