@@ -28,7 +28,7 @@ function compactId(value: string): string {
 }
 
 function registrySearchText(entry: AgentPoolHealth["registry"][number]): string {
-  return `${entry.name} ${entry.role} ${entry.task} ${entry.mode} ${entry.agentId} ${entry.leaseState}`.toLowerCase();
+  return `${entry.name} ${entry.role} ${entry.task} ${entry.mode} ${entry.workLifecycle} ${entry.agentId} ${entry.leaseState}`.toLowerCase();
 }
 
 export default function AgentPoolHealthPanel({
@@ -68,6 +68,7 @@ export default function AgentPoolHealthPanel({
           <span>POOL STATE</span>
           <strong>{health.level}</strong>
           <small>{health.counts.live} live / {health.counts.total} registered</small>
+          <small>{health.counts.work.complete} verified complete · {health.counts.work.working} working</small>
         </div>
         <div><span>ORPHANED</span><strong>{health.counts.orphaned}</strong><small>unresolved parents</small></div>
         <div><span>MISSING LEASES</span><strong>{health.counts.missingLeases}</strong><small>no attach identity</small></div>
@@ -152,7 +153,7 @@ export default function AgentPoolHealthPanel({
                 <span className={styles.task} title={entry.task}>{entry.task}</span>
                 <span className={styles.relation}>{entry.allocation}<small>{entry.parentAgentId ? compactId(entry.parentAgentId) : "root"}</small></span>
                 <span className={styles.lease} data-state={entry.leaseState}>{entry.leaseState}<small>{entry.leaseId ? compactId(entry.leaseId) : "none"}</small></span>
-                <span className={styles.mode}>{entry.mode}<small>{entry.childStatus}</small></span>
+                <span className={styles.mode}>{entry.workLifecycle.replaceAll("_", " ")}<small>{entry.mode} · {entry.childStatus}</small></span>
               </button>
             ))}
             {visibleRegistry.length === 0 && <div className={styles.noResults}>No registry entries match this search.</div>}

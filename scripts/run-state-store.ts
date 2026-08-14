@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 
@@ -61,6 +62,16 @@ export interface PersistenceHealth {
   freeBytes: number | null;
   warning: string | null;
   roots: number;
+  pendingEvents: number;
+  pendingBytes: number;
+  coalescedEvents: number;
+}
+
+interface PendingJournalWrite {
+  rootId: string;
+  line: string;
+  bytes: number;
+  observedAt: string;
 }
 
 function isInside(parent: string, candidate: string): boolean {
@@ -93,7 +104,22 @@ async function atomicWrite(path: string, content: string | Uint8Array): Promise<
   } finally {
     await descriptor.close();
   }
-  await rename(temp, path);
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temp, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const transientWindowsReplace = process.platform === "win32"
+          && (code === "EPERM" || code === "EACCES" || code === "EBUSY");
+        if (!transientWindowsReplace || attempt >= 6) throw error;
+        await delay(10 * (2 ** attempt));
+      }
+    }
+  } finally {
+    await rm(temp, { force: true }).catch(() => undefined);
+  }
   await chmod(path, 0o600).catch(() => undefined);
 }
 
@@ -109,6 +135,33 @@ export async function readRunState(path: string): Promise<RecursopusRunState | u
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+export async function findLatestResumableRunState(
+  controllerRoot: string,
+  displayName: string,
+  specificationDigest: string,
+): Promise<{ path: string; state: RecursopusRunState } | undefined> {
+  const root = resolve(controllerRoot);
+  const candidates: Array<{ path: string; state: RecursopusRunState }> = [];
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue;
+    const path = resolve(root, entry.name, "run-state.json");
+    if (!isInside(root, path)) continue;
+    try {
+      const state = await readRunState(path);
+      if (!state || state.displayName !== displayName || state.specificationDigest !== specificationDigest) continue;
+      if (state.phases.every((phase) => phase.status === "complete")) continue;
+      candidates.push({ path, state });
+    } catch {
+      // A corrupt or foreign state file is never a recovery candidate.
+    }
+  }
+  candidates.sort((left, right) => right.state.updatedAt.localeCompare(left.state.updatedAt));
+  if (candidates.length > 1 && candidates[0].state.updatedAt === candidates[1].state.updatedAt) {
+    throw new Error(`Multiple equally recent resumable controller states exist for ${displayName}.`);
+  }
+  return candidates[0];
 }
 
 export async function preflightJournalDirectory(path: string): Promise<void> {
@@ -155,7 +208,16 @@ async function directoryBytes(path: string): Promise<number> {
     for (const entry of entries) {
       const candidate = join(current, entry.name);
       if (entry.isDirectory()) stack.push(candidate);
-      else if (entry.isFile()) total += (await stat(candidate)).size;
+      else if (entry.isFile()) {
+        try {
+          total += (await stat(candidate)).size;
+        } catch (error) {
+          // Atomic writers create short-lived sibling files. A retention scan can
+          // legitimately observe one in readdir after it has already been renamed
+          // or removed, so a vanished candidate is not a bridge-fatal condition.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
     }
   }
   return total;
@@ -210,16 +272,26 @@ function defaultProjectPayload(rootId: string, snapshot: DashboardSnapshot, capt
 
 export class BridgeHistoryStore {
   private readonly root: string;
-  private queue: Promise<void> = Promise.resolve();
   private lastError: string | null = null;
   private eventsSinceSnapshot = new Map<string, number>();
   private lastSnapshotAt = new Map<string, number>();
+  private latestSnapshots = new Map<string, DashboardSnapshot>();
+  private pending: PendingJournalWrite[] = [];
+  private pendingBytes = 0;
+  private coalescedEvents = 0;
+  private forceCheckpoints = new Set<string>();
+  private drainPromise: Promise<void> | null = null;
+  private readonly maximumPendingBytes: number;
 
   constructor(
     root: string,
     private readonly retention: RunRetentionPolicy,
   ) {
     this.root = resolve(root);
+    this.maximumPendingBytes = Math.max(
+      4 * 1024 * 1024,
+      Math.min(32 * 1024 * 1024, Math.floor(retention.maxJournalBytes / 4)),
+    );
   }
 
   async start(): Promise<void> {
@@ -255,35 +327,113 @@ export class BridgeHistoryStore {
   }
 
   persist(rootId: string, envelope: DashboardEnvelope, snapshot: DashboardSnapshot): void {
-    const task = async () => {
-      const directory = this.rootDirectory(rootId);
-      await mkdir(directory, { recursive: true });
-      const line = `${JSON.stringify(envelope)}\n`;
-      const journal = join(directory, "events.jsonl");
-      const currentSize = await stat(journal).then((entry) => entry.size).catch(() => 0);
-      if (currentSize + Buffer.byteLength(line) > this.retention.maxJournalBytes) {
-        await this.rotateJournal(directory, journal);
+    this.latestSnapshots.set(rootId, snapshot);
+
+    // Replacement snapshots are already persisted atomically by checkpoint().
+    // Appending the same multi-megabyte object to JSONL doubles peak memory and
+    // disk traffic without adding replay information.
+    if (envelope.payload.type === "snapshot.replace") {
+      this.forceCheckpoints.add(rootId);
+      this.ensureDrain();
+      return;
+    }
+
+    const line = `${JSON.stringify(envelope)}\n`;
+    const bytes = Buffer.byteLength(line);
+    if (this.pendingBytes + bytes > this.maximumPendingBytes) {
+      const retained: PendingJournalWrite[] = [];
+      for (const pending of this.pending) {
+        if (pending.rootId === rootId) {
+          this.pendingBytes -= pending.bytes;
+          this.coalescedEvents += 1;
+        } else {
+          retained.push(pending);
+        }
       }
-      await appendFile(journal, line, { encoding: "utf8", mode: 0o600 });
-      const events = (this.eventsSinceSnapshot.get(rootId) ?? 0) + 1;
-      this.eventsSinceSnapshot.set(rootId, events);
-      const last = this.lastSnapshotAt.get(rootId) ?? 0;
-      if (events >= this.retention.snapshotEveryEvents || Date.now() - last >= this.retention.snapshotEveryMs) {
-        await this.checkpoint(rootId, snapshot);
+      this.pending = retained;
+      this.forceCheckpoints.add(rootId);
+      while (this.pending.length > 0 && this.pendingBytes + bytes > this.maximumPendingBytes) {
+        const dropped = this.pending.shift()!;
+        this.pendingBytes -= dropped.bytes;
+        this.coalescedEvents += 1;
+        this.forceCheckpoints.add(dropped.rootId);
       }
-      const meta = await this.metadata(rootId);
-      meta.active = true;
-      meta.events += 1;
-      meta.updatedAt = envelope.observedAt;
-      meta.bytes = await directoryBytes(directory);
-      await atomicWrite(join(directory, "metadata.json"), `${JSON.stringify(meta, null, 2)}\n`);
-      if (meta.bytes > this.retention.maxRunBytes) {
-        throw new Error(`Run history exceeded its ${this.retention.maxRunBytes}-byte retention budget.`);
-      }
-    };
-    this.queue = this.queue.then(task, task).catch((error: unknown) => {
+    }
+    if (bytes <= this.maximumPendingBytes) {
+      this.pending.push({ rootId, line, bytes, observedAt: envelope.observedAt });
+      this.pendingBytes += bytes;
+    } else {
+      // A pathological single event is represented by the forced atomic
+      // checkpoint. Keeping its JSON string queued would defeat the heap guard.
+      this.coalescedEvents += 1;
+      this.forceCheckpoints.add(rootId);
+    }
+    this.ensureDrain();
+  }
+
+  private ensureDrain(): void {
+    if (this.drainPromise) return;
+    this.drainPromise = this.drain().catch((error: unknown) => {
       this.lastError = error instanceof Error ? error.message : String(error);
+    }).finally(() => {
+      this.drainPromise = null;
+      if (this.pending.length > 0 || this.forceCheckpoints.size > 0) this.ensureDrain();
     });
+  }
+
+  private async drain(): Promise<void> {
+    while (this.pending.length > 0 || this.forceCheckpoints.size > 0) {
+      const batch = this.pending.splice(0, 256);
+      for (const entry of batch) this.pendingBytes -= entry.bytes;
+      const grouped = new Map<string, PendingJournalWrite[]>();
+      for (const entry of batch) {
+        const entries = grouped.get(entry.rootId) ?? [];
+        entries.push(entry);
+        grouped.set(entry.rootId, entries);
+      }
+      const touched = new Set<string>([...grouped.keys(), ...this.forceCheckpoints]);
+      this.forceCheckpoints.clear();
+
+      for (const rootId of touched) {
+        const directory = this.rootDirectory(rootId);
+        await mkdir(directory, { recursive: true });
+        const entries = grouped.get(rootId) ?? [];
+        if (entries.length > 0) {
+          const journal = join(directory, "events.jsonl");
+          const content = entries.map((entry) => entry.line).join("");
+          const currentSize = await stat(journal).then((entry) => entry.size).catch(() => 0);
+          if (currentSize + Buffer.byteLength(content) > this.retention.maxJournalBytes) {
+            await this.rotateJournal(directory, journal);
+          }
+          await appendFile(journal, content, { encoding: "utf8", mode: 0o600 });
+          this.eventsSinceSnapshot.set(
+            rootId,
+            (this.eventsSinceSnapshot.get(rootId) ?? 0) + entries.length,
+          );
+        }
+
+        const events = this.eventsSinceSnapshot.get(rootId) ?? 0;
+        const last = this.lastSnapshotAt.get(rootId) ?? 0;
+        const latest = this.latestSnapshots.get(rootId);
+        if (latest && (
+          events >= this.retention.snapshotEveryEvents
+          || Date.now() - last >= this.retention.snapshotEveryMs
+          || entries.length === 0
+        )) {
+          await this.checkpoint(rootId, latest);
+        }
+
+        const meta = await this.metadata(rootId);
+        meta.active = true;
+        meta.events += entries.length;
+        meta.updatedAt = entries.at(-1)?.observedAt ?? new Date().toISOString();
+        meta.bytes = await directoryBytes(directory);
+        await atomicWrite(join(directory, "metadata.json"), `${JSON.stringify(meta, null, 2)}\n`);
+        if (meta.bytes > this.retention.maxRunBytes) {
+          throw new Error(`Run history exceeded its ${this.retention.maxRunBytes}-byte retention budget.`);
+        }
+      }
+    }
   }
 
   private async rotateJournal(directory: string, journal: string): Promise<void> {
@@ -311,7 +461,7 @@ export class BridgeHistoryStore {
   }
 
   async finalize(rootId: string, snapshot: DashboardSnapshot): Promise<string> {
-    await this.queue;
+    while (this.drainPromise) await this.drainPromise;
     await this.checkpoint(rootId, snapshot);
     const directory = this.rootDirectory(rootId);
     const now = new Date().toISOString();
@@ -354,6 +504,9 @@ export class BridgeHistoryStore {
       freeBytes,
       warning,
       roots,
+      pendingEvents: this.pending.length,
+      pendingBytes: this.pendingBytes,
+      coalescedEvents: this.coalescedEvents,
     };
   }
 
@@ -383,7 +536,7 @@ export class BridgeHistoryStore {
   }
 
   async close(): Promise<void> {
-    await this.queue;
+    while (this.drainPromise) await this.drainPromise;
   }
 }
 

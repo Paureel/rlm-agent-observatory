@@ -527,7 +527,7 @@ export function projectDashboardSnapshot(
   }
 
   for (const task of snapshot.tasks) {
-    if (task.kind !== "rlm_task" || !task.childAgentId) continue;
+    if ((task.kind !== "rlm_task" && task.kind !== "controller_assignment") || !task.childAgentId) continue;
     const subject = entityReference("task", task.id, task.agentId);
     const object = entityReference("agent", task.childAgentId, task.childAgentId);
     addEvidence("task_child_agent_reference", subject, object, {
@@ -815,7 +815,7 @@ export function projectDashboardSnapshot(
       taskKind: task.kind,
       taskState: task.state,
       label: task.label,
-      childAgentId: task.kind === "rlm_task" ? (task.childAgentId ?? null) : null,
+      childAgentId: task.kind === "rlm_task" || task.kind === "controller_assignment" ? (task.childAgentId ?? null) : null,
       tokenBudget: task.kind === "goal" ? (task.tokenBudget ?? null) : null,
       tokensUsed: task.kind === "goal" ? (task.tokensUsed ?? null) : null,
       evidenceKeys: evidenceBySubject.get(source.key) ?? [],

@@ -78,6 +78,25 @@ test("healthy pool reconciles planned and actual topology", () => {
   assert.equal(health.registry[1]?.leaseState, "attached");
 });
 
+test("verified controller lifecycle replaces creation-only runtime task state", () => {
+  const snapshot = healthySnapshot();
+  snapshot.tasks.push({
+    id: "verified-task-child",
+    agentId: "root",
+    kind: "controller_assignment",
+    state: "result_verified",
+    label: "Evidence auditor: audit sources",
+    childAgentId: "child",
+    assignmentId: "assignment:child",
+    attemptId: "attempt:child:1",
+    attemptCount: 1,
+    resultVerified: true,
+  });
+  const health = deriveAgentPoolHealth(snapshot, observedAt);
+  assert.equal(health.registry.find((entry) => entry.agentId === "child")?.workLifecycle, "result_verified");
+  assert.equal(health.counts.work.resultVerified, 1);
+});
+
 test("orphan, missing lease, stalled worker, and planned topology gaps are explicit", () => {
   const snapshot = healthySnapshot();
   snapshot.agents[1] = {

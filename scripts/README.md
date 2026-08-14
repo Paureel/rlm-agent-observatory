@@ -10,6 +10,11 @@ From the dashboard repository root, with the Prime Agent daemon running:
 npm run telemetry:bridge
 ```
 
+This command runs the bridge under the Recursopus supervisor. The child bridge
+uses an 8 GB Node heap by default, bounded telemetry retention and coalesced
+persistence, and it restarts automatically before heap exhaustion. Override the
+heap only when necessary with `RECURSOPUS_BRIDGE_HEAP_MB` (minimum 1024).
+
 For a transactional launch, use a versioned `recursopus-run@1` JSON specification:
 
 ```powershell
@@ -17,6 +22,20 @@ npm run run -- path/to/run.json
 ```
 
 The run controller performs installation, OAuth, model-access, daemon, journal, dashboard, bridge, root, topology, phase and artifact readiness gates before it submits work. Root handling is explicit through `resume`, `replace`, or `new`; partial launches are rolled back. Controller state is written atomically outside the repository so an interrupted workflow can be audited or resumed without committing run data.
+
+For a declared topology, agent creation is only admission. A durable execution ledger separately records `created -> assigned -> working -> result_submitted -> result_verified -> complete`. Work is released deepest-first in bounded waves, with total concurrency, per-parent fan-out, and Prime message-queue high-water marks. Every accepted result is bound to the observed agent session, assignment, idempotent attempt, nonce, receipt, and controller-recomputed artifact digests. Restarting an unfinished matching `resume` specification recovers that ledger automatically and never accepts the same attempt twice.
+
+Prime's native local and global continual-harness entries are captured with their owning session, version, scope, content digest, assignment, and attempt. A role receives its own earlier knowledge and verified knowledge propagated from completed children. Later result receipts must identify every consumed version, making reuse visible in telemetry and durable project saves.
+
+Declared topologies use a controller-owned admission barrier. Agent messaging is paused while stable logical role names are registered, the controller distinguishes live sessions and healthy retained passive sessions from historical errors, and missing or dead branches are reconciled from the manifest without duplicating healthy work. Queue saturation triggers bounded clear, abort and branch-repair passes. A sustained observer timeout restarts Prime's resident worker from its durable journal while preserving the root. On Windows, setup installs compatibility fixes for process-tree termination, stale lease reclamation and suppression of terminal-message chatter while the admission barrier is active.
+
+If an older controller process stopped after execution began, recover that same root from its persisted state without creating a replacement run:
+
+```powershell
+npm run run:recover-topology -- --state "C:\path\to\run-state.json" --retry-worker
+```
+
+The recovery command clears only queued agent chatter, restores the resident worker when requested, rebuilds the highest dead logical branches, verifies every declared role is either live or a healthy Prime-retained passive session, then resumes scientific work.
 
 The complete specification and recovery contract is documented in [Transactional run controller](../docs/run-controller.md). Remove finalized runtime histories older than 30 days with `npm run runtime:clean`, or set an age with `npm run runtime:clean -- --days 7`. Active runs are never removed.
 

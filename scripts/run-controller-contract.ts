@@ -1,3 +1,11 @@
+import {
+  createExecutionControlState,
+  validateExecutionControlState,
+  validateExecutionPolicy,
+  type ExecutionControlState,
+  type ExecutionPolicy,
+} from "./execution-control.js";
+
 export const RECURSOPUS_RUN_SPEC_SCHEMA = "recursopus-run@1" as const;
 export const RECURSOPUS_RUN_STATE_SCHEMA = "recursopus-run-state@1" as const;
 
@@ -9,6 +17,19 @@ export type ResultDeliveryState =
   | "result_acknowledged"
   | "cleanup_allowed";
 
+const TRANSIENT_DAEMON_WORKER_ERROR =
+  /session worker is (?:recovering|ready|not connected)|timed out (?:after \d+ms )?waiting for (?:the Prime Agent daemon response to "[^"]+"|daemon worker response)|duplicate snapshot .* did not match cached bytes/i;
+
+/**
+ * Prime's resident worker can briefly reject observer reads while it checkpoints,
+ * compacts, or reconnects. Those errors are retryable and must never trigger run
+ * teardown: the scientific worker may still be making durable progress.
+ */
+export function isTransientDaemonWorkerError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return TRANSIENT_DAEMON_WORKER_ERROR.test(message);
+}
+
 export interface TopologyRoleManifest {
   id: string;
   runtimeName: string;
@@ -17,10 +38,166 @@ export interface TopologyRoleManifest {
   expectedChildCount: number;
   assignmentTemplate: string;
   requiredHarnessDigests: string[];
+  /** Relative paths whose bytes form the verified output contract for this role. */
+  outputArtifacts?: string[];
 }
 
 export interface TopologyManifest {
   roles: TopologyRoleManifest[];
+}
+
+export interface TopologyRuntimeAgent {
+  id: string;
+  parentId?: string;
+  activeSessionId?: string;
+  sessionName?: string;
+  label?: string;
+  status?: "queued" | "running" | "done" | "error" | "cancelled";
+}
+
+export interface TopologyAdmissionProgress {
+  expectedCount: number;
+  observedCount: number;
+  availableCount: number;
+  observedRoleIds: string[];
+  missingRoleIds: string[];
+  unavailableRoleIds: string[];
+  roleAgentPairs: Array<{ role: TopologyRoleManifest; agent: TopologyRuntimeAgent }>;
+  missingByParentRoleId: Array<{ parentRoleId: string; roles: TopologyRoleManifest[] }>;
+}
+
+export interface TopologyAdmissionObservation {
+  expectedCount: number;
+  observedCount: number;
+  lastProgressAt: number;
+  now: number;
+  queuedMessages: number;
+  messagesPaused: boolean;
+  recoveryAttempts: number;
+}
+
+export type TopologyAdmissionWatchdogDecision =
+  | { action: "none" }
+  | { action: "pause_clear_reconcile"; reason: string }
+  | { action: "abort_reconcile"; reason: string }
+  | { action: "resume_messages"; reason: string }
+  | { action: "escalate"; reason: string };
+
+function normalizeTopologyIdentity(value: string | undefined): string {
+  return (value ?? "")
+    .trim()
+    .toLocaleLowerCase("en-US")
+    .replace(/[_\s]+/g, "-")
+    .replace(/-+/g, "-");
+}
+
+/**
+ * Match a daemon session to its declared logical role. Stable role ids are valid
+ * runtime aliases because large swarms commonly keep display titles out of the
+ * 64-character Prime session-name field.
+ */
+export function topologyRoleForRuntimeAgent(
+  agent: TopologyRuntimeAgent,
+  topology: TopologyManifest,
+): TopologyRoleManifest | undefined {
+  const identity = normalizeTopologyIdentity(agent.sessionName || agent.label);
+  if (!identity) return undefined;
+  return topology.roles.find((role) => {
+    const roleId = normalizeTopologyIdentity(role.id);
+    const runtimeName = normalizeTopologyIdentity(role.runtimeName);
+    return identity === roleId || identity === runtimeName;
+  });
+}
+
+export function topologyAdmissionProgress(
+  agents: readonly TopologyRuntimeAgent[],
+  topology: TopologyManifest,
+): TopologyAdmissionProgress {
+  const root = topology.roles.find((role) => role.parentRoleId === null);
+  const roleAgentPairs: TopologyAdmissionProgress["roleAgentPairs"] = [];
+  const observed = new Set<string>();
+  if (root) observed.add(root.id);
+  const bestAgentByRoleId = new Map<string, TopologyRuntimeAgent>();
+  const availabilityScore = (agent: TopologyRuntimeAgent): number => {
+    if (agent.status === "error" || agent.status === "cancelled") return 0;
+    if (agent.activeSessionId && (agent.status === "queued" || agent.status === "running")) return 4;
+    if (agent.activeSessionId) return 3;
+    // Prime intentionally releases a completed child's active lease. The
+    // retained passive session remains addressable and is hydrated on demand.
+    if (agent.status === "done") return 2;
+    return 1;
+  };
+  for (const agent of agents) {
+    const role = topologyRoleForRuntimeAgent(agent, topology);
+    if (!role || role.id === root?.id) continue;
+    const current = bestAgentByRoleId.get(role.id);
+    if (!current || availabilityScore(agent) > availabilityScore(current)) {
+      bestAgentByRoleId.set(role.id, agent);
+    }
+  }
+  for (const role of topology.roles) {
+    const agent = bestAgentByRoleId.get(role.id);
+    if (!agent) continue;
+    observed.add(role.id);
+    roleAgentPairs.push({ role, agent });
+  }
+  const missing = topology.roles.filter((role) => !observed.has(role.id));
+  const unavailable = roleAgentPairs
+    .filter(({ agent }) => (
+      agent.status === "error"
+      || agent.status === "cancelled"
+      || (!agent.activeSessionId && agent.status !== "done")
+    ))
+    .map(({ role }) => role.id);
+  const grouped = new Map<string, TopologyRoleManifest[]>();
+  for (const role of missing) {
+    if (role.parentRoleId === null) continue;
+    const roles = grouped.get(role.parentRoleId) ?? [];
+    roles.push(role);
+    grouped.set(role.parentRoleId, roles);
+  }
+  return {
+    expectedCount: topology.roles.length,
+    observedCount: observed.size,
+    availableCount: observed.size - unavailable.length,
+    observedRoleIds: [...observed].sort(),
+    missingRoleIds: missing.map((role) => role.id).sort(),
+    unavailableRoleIds: unavailable.sort(),
+    roleAgentPairs,
+    missingByParentRoleId: [...grouped]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([parentRoleId, roles]) => ({
+        parentRoleId,
+        roles: roles.sort((left, right) => left.id.localeCompare(right.id)),
+      })),
+  };
+}
+
+export function evaluateTopologyAdmissionWatchdog(
+  observation: TopologyAdmissionObservation,
+  options: {
+    stallMs?: number;
+    queueHighWatermark?: number;
+    maximumRecoveries?: number;
+  } = {},
+): TopologyAdmissionWatchdogDecision {
+  const stallMs = options.stallMs ?? 90_000;
+  const queueHighWatermark = options.queueHighWatermark ?? 16;
+  const maximumRecoveries = options.maximumRecoveries ?? 2;
+  if (observation.observedCount >= observation.expectedCount) {
+    return observation.messagesPaused
+      ? { action: "resume_messages", reason: "The declared topology is complete." }
+      : { action: "none" };
+  }
+  const stalled = observation.now - observation.lastProgressAt >= stallMs;
+  const saturated = observation.queuedMessages >= queueHighWatermark;
+  if (!stalled && !saturated) return { action: "none" };
+  const reason = saturated
+    ? `Topology admission is blocked behind ${observation.queuedMessages} queued messages.`
+    : `Topology admission made no progress for ${observation.now - observation.lastProgressAt} milliseconds.`;
+  if (observation.recoveryAttempts === 0) return { action: "pause_clear_reconcile", reason };
+  if (observation.recoveryAttempts < maximumRecoveries) return { action: "abort_reconcile", reason };
+  return { action: "escalate", reason: `${reason} The bounded topology recovery budget is exhausted.` };
 }
 
 export interface RunPhaseSpecification {
@@ -63,6 +240,7 @@ export interface RecursopusRunSpecification {
     rootMode: RootStartMode;
   };
   topology?: TopologyManifest;
+  scheduler: ExecutionPolicy;
   phases?: RunPhaseSpecification[];
   artifacts?: ArtifactBoundaryPolicy;
   retention: RunRetentionPolicy;
@@ -100,11 +278,16 @@ export interface RecursopusRunState {
   socketPath: string;
   bridgePort: number;
   dashboardUrl: string | null;
+  initialPromptSubmittedAt?: string;
   createdAt: string;
   updatedAt: string;
   currentPhase: number;
   phases: RunPhaseManifest[];
   topology?: TopologyManifest;
+  /** Stable digest prevents a recovery controller from resuming a different run contract. */
+  specificationDigest?: string;
+  /** Durable verified-work ledger; absent only in project files created before this feature. */
+  execution?: ExecutionControlState;
   continuationRevision: number;
 }
 
@@ -221,6 +404,11 @@ export function validateTopologyManifest(input: unknown): TopologyManifest {
       requiredHarnessDigests: stringArray(
         entry.requiredHarnessDigests,
         `topology.roles[${index}].requiredHarnessDigests`,
+        10_000,
+      ),
+      outputArtifacts: stringArray(
+        entry.outputArtifacts,
+        `topology.roles[${index}].outputArtifacts`,
         10_000,
       ),
     };
@@ -342,6 +530,7 @@ export function validateRunSpecification(input: unknown): RecursopusRunSpecifica
       rootMode,
     },
     ...(input.topology === undefined ? {} : { topology: validateTopologyManifest(input.topology) }),
+    scheduler: validateExecutionPolicy(input.scheduler),
     phases,
     ...(artifacts ? { artifacts } : {}),
     retention: validateRetention(input.retention),
@@ -525,6 +714,7 @@ export function createRunState(
       completedAt: null,
     })),
     ...(specification.topology ? { topology: specification.topology } : {}),
+    execution: createExecutionControlState(specification.scheduler),
     continuationRevision: 0,
   };
 }
@@ -541,6 +731,9 @@ export function validateRunState(input: unknown): RecursopusRunState {
     throw new Error("Run state currentPhase is outside the phase manifest.");
   }
   if (state.topology) validateTopologyManifest(state.topology);
+  if (state.execution) validateExecutionControlState(state.execution);
+  if (state.specificationDigest !== undefined) boundedString(state.specificationDigest, "specificationDigest", 128);
+  if (state.initialPromptSubmittedAt !== undefined) boundedString(state.initialPromptSubmittedAt, "initialPromptSubmittedAt", 128);
   for (const phase of state.phases) {
     boundedString(phase.id, "phase.id", 512);
     if (!["pending", "running", "barrier", "complete", "failed"].includes(phase.status)) {

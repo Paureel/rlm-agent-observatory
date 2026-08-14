@@ -97,6 +97,21 @@ export async function freezeArtifacts(
   return digests;
 }
 
+/** Hash a declared result contract without changing file permissions. */
+export async function digestArtifacts(
+  visibleRoot: string,
+  logicalPaths: readonly string[],
+): Promise<ArtifactDigest[]> {
+  const root = resolve(visibleRoot);
+  const digests: ArtifactDigest[] = [];
+  for (const logicalPath of logicalPaths) {
+    const path = resolve(root, logicalPath);
+    if (!isInside(root, path)) throw new Error(`Artifact escapes the visible root: ${logicalPath}.`);
+    digests.push(await sha256Artifact(path, logicalPath));
+  }
+  return digests;
+}
+
 export async function prepareHeldOutEvaluation(
   policy: ArtifactBoundaryPolicy,
   heldOutInput?: string,
