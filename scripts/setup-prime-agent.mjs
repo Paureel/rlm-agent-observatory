@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { configurePrimeOAuthCompatibility } from "./configure-prime-oauth.mjs";
 import { applyPrimeRecoveryCompatibility } from "./apply-prime-recovery-compat.mjs";
+import { missingPrimeWorkspaceBuildArtifacts } from "./prime-workspace-build.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const lockPath = resolve(repositoryRoot, "prime-agent.lock.json");
@@ -96,17 +97,49 @@ if (upstreamPackage.version !== lock.version) {
 }
 
 const runtimeEntry = resolve(installRoot, "node_modules", "tsx", "dist", "cli.mjs");
+const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 if (!existsSync(runtimeEntry) || args.has("--force")) {
   process.stdout.write("Installing the pinned Prime Agent workspace dependencies (lifecycle scripts disabled)...\n");
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
   run(npmCommand, ["ci", "--include=dev", "--ignore-scripts"], {
     cwd: installRoot,
     env: { ...process.env, HUSKY: "0" },
   });
 }
 
-if (applyPrimeRecoveryCompatibility(installRoot)) {
+const compatibilityChanged = applyPrimeRecoveryCompatibility(installRoot);
+if (compatibilityChanged) {
   process.stdout.write("Applied Recursopus Windows worker-recovery compatibility to the pinned Prime checkout.\n");
+}
+
+const missingBuildArtifacts = missingPrimeWorkspaceBuildArtifacts(installRoot);
+if (args.has("--force") || compatibilityChanged || missingBuildArtifacts.length > 0) {
+  const reason = compatibilityChanged
+    ? "compatibility source changed"
+    : missingBuildArtifacts.length > 0
+      ? `missing ${missingBuildArtifacts.join(", ")}`
+      : "forced setup";
+  process.stdout.write(`Building the pinned Prime Agent workspace (${reason})...\n`);
+  run(npmCommand, ["run", "build"], {
+    cwd: resolve(installRoot, "packages", "tui"),
+    env: { ...process.env, HUSKY: "0" },
+  });
+  // Prime's root build regenerates the model catalog from live third-party
+  // APIs. That makes a pinned checkout non-reproducible and can introduce
+  // models the pinned TypeScript types do not understand. Compile the pinned
+  // catalog snapshot directly instead.
+  run(npmCommand, ["exec", "--", "tsgo", "-p", "tsconfig.build.json"], {
+    cwd: resolve(installRoot, "packages", "ai"),
+    env: { ...process.env, HUSKY: "0" },
+  });
+  run(npmCommand, ["run", "build"], {
+    cwd: resolve(installRoot, "packages", "agent"),
+    env: { ...process.env, HUSKY: "0" },
+  });
+}
+
+const remainingBuildArtifacts = missingPrimeWorkspaceBuildArtifacts(installRoot);
+if (remainingBuildArtifacts.length > 0) {
+  fail(`Prime Agent workspace build did not produce ${remainingBuildArtifacts.join(", ")}.`);
 }
 
 try {
