@@ -10,7 +10,7 @@ function normalizedConstraints(constraints = {}) {
     maxDepth: clampInteger(constraints.maxDepth, 1, 2_000, 4),
     maxAgents: clampInteger(constraints.maxAgents, 1, MAX_EXPANDED_NODES, 64),
     maxConcurrency: clampInteger(constraints.maxConcurrency, 1, 1_024, 8),
-    tokenBudget: clampInteger(constraints.tokenBudget, 1_000, 10_000_000, 400_000),
+    tokenBudget: constraints.tokenBudget === null ? null : clampInteger(constraints.tokenBudget, 1_000, 10_000_000, 400_000),
     timeBudgetMinutes: clampInteger(constraints.timeBudgetMinutes, 1, 1_440, 45),
     defaultModel: String(constraints.defaultModel || "inherit"),
     defaultReasoningEffort: constraints.defaultReasoningEffort || "inherit",
@@ -267,7 +267,7 @@ export function expandTopologyIntent(intent, requestedConstraints = {}, fallback
         },
         constraints: {
           maxChildren: 0,
-          maxTokens: clampInteger(family.resources?.maxTokens, 100, 1_000_000, 12_000),
+          maxTokens: family.resources?.maxTokens === null ? null : clampInteger(family.resources?.maxTokens, 100, 1_000_000, 12_000),
           timeoutMinutes: clampInteger(family.resources?.timeoutMinutes, 1, 1_440, Math.min(15, constraints.timeBudgetMinutes)),
           allowedTools: (family.resources?.allowedTools ?? []).map((tool) => safeText(tool, "files", 80)).slice(0, 32),
           requiredOutputs: (family.resources?.requiredOutputs ?? []).map((output) => render(output, renderContext, "Verified findings", 160)).slice(0, 16),

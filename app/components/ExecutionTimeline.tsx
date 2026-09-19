@@ -73,6 +73,9 @@ export interface ExecutionTimelineWindowPreset {
 export interface ExecutionTimelineProps {
   agents: readonly ExecutionTimelineAgent[];
   events: readonly ExecutionTimelineEvent[];
+  /** Optional ungrouped observations for inspecting the summarized timeline. */
+  detailedEvents?: readonly ExecutionTimelineEvent[];
+  summaryDescription?: string;
   /** Supply an epoch, ISO string, or Date to drive the live edge externally. */
   now?: ExecutionTimelineTimestamp;
   live?: boolean;
@@ -214,7 +217,9 @@ function focusAgentButton(
 
 export function ExecutionTimeline({
   agents,
-  events,
+  events: summaryEvents,
+  detailedEvents,
+  summaryDescription,
   now,
   live = true,
   updateIntervalMs = 1_000,
@@ -238,6 +243,8 @@ export function ExecutionTimeline({
   ariaLabel = "Prime Agent execution timeline",
   emptyMessage = "No execution spans in this time window",
 }: ExecutionTimelineProps) {
+  const [showDetails, setShowDetails] = useState(false);
+  const events = showDetails && detailedEvents ? detailedEvents : summaryEvents;
   const [clockNow, setClockNow] = useState(0);
   const [internalWindowMs, setInternalWindowMs] = useState(
     defaultTimeWindowMs,
@@ -594,7 +601,7 @@ export function ExecutionTimeline({
     >
       <header className={styles.header}>
         <div className={styles.titleBlock}>
-          <div className={styles.eyebrow}>SOURCE: PRIME AGENT / RUN ACTIVITY</div>
+          <div className={styles.eyebrow}>{!showDetails && summaryDescription ? summaryDescription : "SOURCE: PRIME AGENT / RUN ACTIVITY"}</div>
           <div className={styles.titleRow}>
             <h2 className={styles.title}>Execution timeline</h2>
             <span
@@ -640,6 +647,10 @@ export function ExecutionTimeline({
         )}
 
         <div className={styles.windowControl}>
+          {detailedEvents && <button type="button" className={styles.windowButton}
+            aria-pressed={showDetails} aria-label="Show detailed timeline observations"
+            title="Expand repeated state observations; individual tool calls remain visible in both views"
+            onClick={() => setShowDetails((value) => !value)}>{showDetails ? "Detailed" : "Summary"}</button>}
           <span className={styles.controlLabel}>Window</span>
           <div className={styles.segmentedControl} role="group" aria-label="Time window">
             {timeWindowPresets.map((preset) => (

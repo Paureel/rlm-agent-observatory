@@ -5,7 +5,7 @@ export interface BlueprintConstraints {
   maxDepth: number;
   maxAgents: number;
   maxConcurrency: number;
-  tokenBudget: number;
+  tokenBudget: number | null;
   timeBudgetMinutes: number;
   defaultModel: string;
   defaultReasoningEffort: ReasoningEffort;
@@ -31,7 +31,7 @@ export interface AgentBlueprintNode {
   };
   constraints: {
     maxChildren: number;
-    maxTokens: number;
+    maxTokens: number | null;
     timeoutMinutes: number;
     allowedTools: string[];
     requiredOutputs: string[];

@@ -37,7 +37,7 @@
     "start": "node scripts/start-production.mjs",
     "typecheck": "tsc --noEmit --pretty false",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
-    "test:unit": "node --test scripts/configure-prime-oauth.test.mjs scripts/prime-workspace-build.test.mjs && node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/workspace-state.test.ts scripts/scalability.test.tsx scripts/agent-pool-health.test.ts scripts/execution-control.test.ts scripts/run-controller.test.ts scripts/run-controller-chaos.test.ts",
+    "test:unit": "node --test scripts/configure-prime-oauth.test.mjs scripts/prime-workspace-build.test.mjs scripts/native-runner-hardening.test.mjs scripts/evidence-transport.test.mjs && node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/workspace-state.test.ts scripts/scalability.test.tsx scripts/agent-pool-health.test.ts scripts/execution-control.test.ts scripts/run-controller.test.ts scripts/run-controller-chaos.test.ts scripts/native-workflow.test.ts scripts/workflow-hardening.test.ts scripts/workflow-delivery.test.ts scripts/prime-runtime-hardening.test.ts",
     "telemetry:bridge": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/bridge-supervisor.ts -- node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/prime-daemon-bridge.ts",
     "telemetry:test": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs --test scripts/prime-daemon-bridge.test.ts",
     "telemetry:run": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/start-observable-prime-run.ts",
@@ -46,7 +46,9 @@
     "runtime:clean": "node upstream/prime-agent/node_modules/tsx/dist/cli.mjs scripts/clean-runtime.ts",
     "lint": "eslint app scripts tests *.config.* --max-warnings=0",
     "release:check": "node scripts/release-check.mjs",
-    "verify": "npm run check:boundary && npm run typecheck && npm run lint && npm run test:unit && npm run telemetry:test && npm test && npm run release:check"
+    "verify": "npm run check:boundary && npm run typecheck && npm run lint && npm run test:unit && npm run telemetry:test && npm test && npm run release:check",
+    "workflow": "node --import ./upstream/prime-agent/node_modules/tsx/dist/loader.mjs upstream/prime-agent/packages/coding-agent/src/native-workflow-cli.ts",
+    "test:workflow": "node scripts/apply-prime-workflow.mjs && node --import ./upstream/prime-agent/node_modules/tsx/dist/loader.mjs --test scripts/native-workflow.test.ts scripts/workflow-hardening.test.ts scripts/workflow-delivery.test.ts scripts/prime-runtime-hardening.test.ts scripts/apply-prime-workflow.test.mjs scripts/native-runner-hardening.test.mjs scripts/evidence-transport.test.mjs"
   },
   "dependencies": {
     "react": "19.2.6",

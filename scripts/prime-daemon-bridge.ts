@@ -1,3 +1,5 @@
+import { projectNativeWorkflow } from "./native-workflow-telemetry.js";
+import { NativeWorkflowMonitor } from "./native-workflow-monitor.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer, type ServerResponse } from "node:http";
@@ -49,6 +51,7 @@ import {
   normalizeConnectionEvent,
   normalizeRlmChildUpdate,
   normalizeSnapshot,
+  reconcileSessionLifecycles,
   normalizeUsage,
   opaqueId,
 } from "./prime-daemon-contract.js";
@@ -78,6 +81,7 @@ interface BridgeOptions {
   stateDir: string;
   retention: RunRetentionPolicy;
   runStatePath?: string;
+  workflowStatePath?: string;
 }
 
 interface SseClient {
@@ -178,6 +182,7 @@ function parseOptions(argv: readonly string[]): BridgeOptions {
   let token = randomBytes(24).toString("base64url");
   let stateDir = resolveRuntimeDirectory();
   let runStatePath: string | undefined;
+  let workflowStatePath: string | undefined;
   const retention: RunRetentionPolicy = {
     maxJournalBytes: 64 * 1024 * 1024,
     maxRunBytes: 512 * 1024 * 1024,
@@ -200,6 +205,9 @@ function parseOptions(argv: readonly string[]): BridgeOptions {
       index += 1;
     } else if (name === "--state-dir" && value) {
       stateDir = resolve(value);
+      index += 1;
+    } else if (name === "--workflow-state" && value) {
+      workflowStatePath = resolve(value);
       index += 1;
     } else if (name === "--run-state" && value) {
       runStatePath = resolve(value);
@@ -226,7 +234,7 @@ function parseOptions(argv: readonly string[]): BridgeOptions {
   if (retention.maxJournalBytes > retention.maxRunBytes || retention.maxRunBytes > retention.maxTotalBytes) {
     throw new Error("Retention budgets must satisfy journal <= run <= total");
   }
-  return { port, socketPath, token, stateDir, retention, runStatePath };
+  return { port, socketPath, token, stateDir, retention, runStatePath, workflowStatePath };
 }
 
 function validateListData(value: unknown): ListData {
@@ -352,7 +360,7 @@ class RootAttachment {
     this.projection = compactDashboardSnapshot(this.projection
       ? mergeDashboardSnapshotHistory(this.projection, normalized.snapshot)
       : normalized.snapshot);
-    this.projection = this.bridge.enrichProjection(this.projection);
+    this.projection = compactDashboardSnapshot(this.bridge.enrichProjection(this.projection));
     this.primeCursor = mergeCursorWithoutRegression(this.primeCursor, snapshot.lastEventCursor);
     if (reason === "resync") this.emitPayload({ type: "snapshot.replace", snapshot: this.projection, reason });
   }
@@ -384,7 +392,7 @@ class RootAttachment {
           new Date().toISOString(),
         );
         for (const payload of payloads) this.emitPayload(payload);
-        if (event.event.child.status === "done" || event.event.child.status === "error" || event.event.child.status === "cancelled") {
+        if (!event.event.child.activeSessionId) {
           await this.tombstoneChild(event.event.child.activeSessionId);
         } else {
           await this.ensureChildObserver(event.event.child);
@@ -399,9 +407,6 @@ class RootAttachment {
   private async ensureChildObserver(child: AgentConnectionRlmChildAgentSnapshot): Promise<void> {
     if (
       !child?.activeSessionId
-      || child.status === "done"
-      || child.status === "error"
-      || child.status === "cancelled"
       || this.childObservers.has(child.activeSessionId)
       || this.childObserverPending.has(child.activeSessionId)
       || this.childTombstones.has(child.activeSessionId)
@@ -472,7 +477,19 @@ class RootAttachment {
 
   emitPayload(payload: DashboardPayload): void {
     if (payload.type !== "stream.reset" && payload.type !== "session.closed") {
+      // Resolve native task truth before recording status history. Otherwise each
+      // daemon idle tick adds a spurious transition after a completed workflow.
+      if (payload.type === "status.upsert") {
+        const incoming = payload.status;
+        const projected = this.bridge.enrichProjection({ ...this.projection,
+          statuses: [...this.projection.statuses.filter((s) => s.agentId !== incoming.agentId), incoming] });
+        payload = { ...payload, status: projected.statuses.find((s) => s.agentId === incoming.agentId) ?? incoming };
+      }
       this.projection = compactDashboardSnapshot(applyDashboardPayload(this.projection, payload));
+      this.projection = compactDashboardSnapshot(this.bridge.enrichProjection(this.projection));
+      if (payload.type === "snapshot.replace") payload = { ...payload, snapshot: this.projection };
+      if (payload.type === "status.upsert") { const id = payload.status.agentId; payload = { ...payload, status: this.projection.statuses.find((s) => s.agentId === id) ?? payload.status }; }
+      if (payload.type === "agent.upsert") { const id = payload.agent.id; payload = { ...payload, agent: this.projection.agents.find((a) => a.id === id) ?? payload.agent }; }
     }
     this.sequence += 1;
     const envelope = makeEnvelope(
@@ -563,7 +580,7 @@ class RootAttachment {
   }
 }
 
-class PrimeDaemonBridge {
+export class PrimeDaemonBridge {
   client: DaemonClient;
   readonly history: BridgeHistoryStore;
   readonly attachments = new Map<string, RootAttachment>();
@@ -578,10 +595,13 @@ class PrimeDaemonBridge {
   private rosterRefresh?: Promise<void>;
   private rosterFailures = 0;
   private lastRosterSuccessAt?: string;
+  private liveRoster?: readonly SessionSummary[];
   private lastRosterFailureAt?: string;
   private persistenceHealth: Awaited<ReturnType<BridgeHistoryStore["health"]>> | null = null;
   private runControl?: DashboardSnapshot["runControl"];
   private runControlFingerprint?: string;
+  private workflowMonitor = new NativeWorkflowMonitor();
+  private workflowDiagnostic?: string;
   private runState?: RecursopusRunState;
   private daemonRecovery?: Promise<void>;
   private closing = false;
@@ -646,7 +666,7 @@ class PrimeDaemonBridge {
         // Require one authoritative roster response before committing the swap.
         const rosterResponse = await nextClient.request({ type: "list", includeClientOwned: false });
         if (!rosterResponse.success) throw new Error(rosterResponse.error);
-        const replacementRoots = validateListData(rosterResponse.data).sessions.filter(isActiveRoot);
+        const replacementRoots = validateListData(rosterResponse.data).sessions;
 
         const previousClient = this.client;
         const previousAttachments = [...this.attachments.values()];
@@ -761,7 +781,21 @@ class PrimeDaemonBridge {
     }
   }
 
-  private async refreshRunControl(): Promise<void> {
+  async refreshRunControl(): Promise<void> {
+    if (this.options.workflowStatePath) {
+      const update = await this.workflowMonitor.refresh(this.options.workflowStatePath);
+      if (update.diagnostic) { this.workflowDiagnostic = update.diagnostic; this.recordError(update.diagnostic); }
+      else if (this.workflowMonitor.source?.status === "ready" && this.workflowDiagnostic) {
+        if (this.lastError === this.workflowDiagnostic) this.lastError = undefined;
+        this.workflowDiagnostic = undefined;
+      }
+      if (update.changed) {
+        for (const attachment of this.attachments.values()) {
+          attachment.projection = this.enrichProjection(attachment.projection);
+          attachment.emitPayload({ type: "snapshot.replace", snapshot: attachment.projection, reason: "resync" });
+        }
+      }
+    }
     if (!this.options.runStatePath) return;
     const state = await readRunState(this.options.runStatePath);
     if (!state) return;
@@ -783,6 +817,10 @@ class PrimeDaemonBridge {
   }
 
   enrichProjection(snapshot: DashboardSnapshot): DashboardSnapshot {
+    if (this.liveRoster && this.lastRosterSuccessAt) snapshot = reconcileSessionLifecycles(snapshot, this.liveRoster, this.lastRosterSuccessAt);
+    const { state: nativeState, source } = this.workflowMonitor;
+    if (nativeState) snapshot = projectNativeWorkflow(snapshot, nativeState);
+    if (source && (!nativeState || snapshot.workflow?.id === nativeState.spec.id)) snapshot = { ...snapshot, workflowSource: source };
     if (!this.runControl || !this.runState?.execution) return this.runControl ? { ...snapshot, runControl: this.runControl } : snapshot;
     const state = this.runState;
     const roles = new Map(state.topology?.roles.map((role) => [role.id, role]) ?? []);
@@ -842,14 +880,16 @@ class PrimeDaemonBridge {
     retained = new Map<string, DashboardSnapshot>(),
     knownRoots?: readonly SessionSummary[],
   ): Promise<void> {
-    let roots: readonly SessionSummary[];
+    let sessions: readonly SessionSummary[];
     if (knownRoots) {
-      roots = knownRoots;
+      sessions = knownRoots;
     } else {
       const response = await this.client.request({ type: "list", includeClientOwned: false });
       if (!response.success) throw new Error(response.error);
-      roots = validateListData(response.data).sessions.filter(isActiveRoot);
+      sessions = validateListData(response.data).sessions;
     }
+    const roots = sessions.filter(isActiveRoot);
+    this.liveRoster = sessions;
     this.rosterFailures = 0;
     this.lastRosterSuccessAt = new Date().toISOString();
     this.lastError = undefined;
@@ -859,6 +899,8 @@ class PrimeDaemonBridge {
       const existing = this.attachments.get(root.activeSessionId!);
       if (existing) {
         existing.updateSummary(root);
+        const updated = this.enrichProjection(existing.projection);
+        if (JSON.stringify(updated.agents) !== JSON.stringify(existing.projection.agents)) existing.emitPayload({ type: "snapshot.replace", snapshot: updated, reason: "resync" });
         continue;
       }
       try {
@@ -1164,7 +1206,9 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
 }
 
-void main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main().catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

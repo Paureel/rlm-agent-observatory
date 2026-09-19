@@ -29,3 +29,20 @@ test("a partially built Prime checkout reports only absent runtime artifacts", (
 test("a complete Prime workspace does not trigger a redundant build", () => {
   assert.deepEqual(missingPrimeWorkspaceBuildArtifacts(resolve("fixture-prime"), () => true), []);
 });
+
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { primeWorkflowBuildIsCurrent, recordPrimeWorkflowBuild } from "./prime-workspace-build.mjs";
+
+test("source patches installed before setup still invalidate compiled agent runtime", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "prime-build-stamp-"));
+  try {
+    mkdirSync(resolve(dir, "packages/agent/src"), {recursive:true});
+    const file = resolve(dir, "packages/agent/src/agent-loop.ts");
+    writeFileSync(file, "original runtime");
+    assert.equal(primeWorkflowBuildIsCurrent(dir), false);
+    recordPrimeWorkflowBuild(dir); assert.equal(primeWorkflowBuildIsCurrent(dir), true);
+    writeFileSync(file, "patched runtime"); assert.equal(primeWorkflowBuildIsCurrent(dir), false);
+    recordPrimeWorkflowBuild(dir); assert.equal(primeWorkflowBuildIsCurrent(dir), true);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

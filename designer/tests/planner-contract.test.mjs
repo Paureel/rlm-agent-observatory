@@ -64,6 +64,16 @@ function intent(families, problem = "Analyze a set of independently named work u
   };
 }
 
+test("planner preserves explicit unlimited caps without replacing numeric defaults", () => {
+  const topology = intent([family({ familyId: "worker" })]);
+  topology.families[0].resources.maxTokens = null;
+  const generated = expandTopologyIntent(topology, { ...constraints, tokenBudget: null });
+  assert.equal(generated.constraints.tokenBudget, null);
+  assert.equal(generated.nodes[0].constraints.maxTokens, null);
+  assert.equal(generated.nodes[1].constraints.maxTokens, 8_000);
+  assert.deepEqual(validateBlueprint(generated).warnings.filter((warning) => /token/i.test(warning)), []);
+});
+
 test("one dynamic template per explicit fixed item expands without domain rules", () => {
   const generated = expandTopologyIntent(intent([
     family({

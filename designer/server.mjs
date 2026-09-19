@@ -123,6 +123,7 @@ Planning rules:
 - Every family has one parent family except the root. Dependencies refer to family IDs; matching item keys are paired automatically, singleton dependencies are shared, otherwise all dependency instances are used.
 - Put final synthesis on the root unless a separate synthesis stage is materially necessary.
 - Use dynamic allocation only for evidence-triggered work, with bounded min/max and specific spawn/stop conditions.
+- A null tokenBudget means no global token cap. Use resources.maxTokens null for any role whose token cap the user explicitly removes; never replace unlimited with a large numeric cap.
 - Use "inherit" for model names unless the user explicitly requests a configured alias.
 - Do not inspect files or call tools. This is a planning-only extraction task.
 

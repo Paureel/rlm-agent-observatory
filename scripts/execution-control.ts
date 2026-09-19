@@ -450,6 +450,19 @@ export function parseResultReceipt(input: unknown): ResultReceipt {
   };
 }
 
+export function resultMarkerMatchesAttempt(
+  assignment: ExecutionAssignment,
+  marker: ResultMarker,
+  observedAgentSessionId: string,
+): boolean {
+  const attempt = currentAttempt(assignment);
+  return Boolean(attempt
+    && marker.assignmentId === assignment.id
+    && marker.attemptId === attempt.id
+    && marker.nonce === attempt.nonce
+    && observedAgentSessionId === attempt.agentSessionId);
+}
+
 export function submitAssignmentResult(
   control: ExecutionControlState,
   assignmentIdValue: string,
@@ -463,9 +476,7 @@ export function submitAssignmentResult(
   if (assignment.state !== "working") throw new Error(`Assignment ${assignment.id} is ${assignment.state}, not working.`);
   const attempt = currentAttempt(assignment);
   if (!attempt) throw new Error(`Assignment ${assignment.id} has no execution attempt.`);
-  const expected = [assignment.id, attempt.id, attempt.nonce, attempt.agentSessionId];
-  const actual = [marker.assignmentId, marker.attemptId, marker.nonce, observedAgentSessionId];
-  if (expected.some((value, index) => value !== actual[index])) {
+  if (!resultMarkerMatchesAttempt(assignment, marker, observedAgentSessionId)) {
     throw new Error("Result marker does not match the controller-bound assignment, attempt, nonce, and agent session.");
   }
   if (

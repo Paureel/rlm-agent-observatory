@@ -379,7 +379,7 @@ function normalizeChildren(
       registeredAt: observedAt,
       lastSeenAt: observedAt,
       identitySource: sessionRole ? "session_name" : assignmentRole ? "assignment" : "runtime",
-      lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
+      lifecycle: "unknown",
       childStatus: child.status,
       model,
     });
@@ -626,6 +626,19 @@ export function normalizeUsage(
   return rows;
 }
 
+/** A completed child turn is not evidence that its resident session was retired. */
+export function reconcileSessionLifecycles(snapshot: DashboardSnapshot, roster: readonly SessionSummary[], observedAt: string): DashboardSnapshot {
+  const live = new Map(roster.filter(r => r.activeSessionId).map(r => [opaqueId("active", r.activeSessionId!), r]));
+  return { ...snapshot, agents: snapshot.agents.map(agent => {
+    if (!agent.activeSessionId) return agent;
+    const entry = live.get(agent.activeSessionId);
+    if (entry) return { ...agent, lifecycle: entry.lifecycle, workerState: entry.workerState };
+    // New children can arrive after the most recent roster response.
+    if (agent.registeredAt && Date.parse(agent.registeredAt) > Date.parse(observedAt)) return agent;
+    return { ...agent, lifecycle: "archived" as const };
+  }) };
+}
+
 export function normalizeSnapshot(
   rootSummary: SessionSummary,
   snapshot: AgentConnectionSnapshot,
@@ -755,7 +768,10 @@ export function normalizeConnectionEvent(
     const rawToolCallId = typeof sessionEvent.toolCallId === "string" ? sessionEvent.toolCallId : "unknown";
     const name = typeof sessionEvent.toolName === "string" ? sessionEvent.toolName : "tool";
     const isEnd = type === "tool_execution_end";
-    const isError = sessionEvent.isError === true;
+    const result = isRecord(sessionEvent.result) ? sessionEvent.result : undefined;
+    const details = result && isRecord(result.details) ? result.details : undefined;
+    const isError = sessionEvent.isError === true || result?.isError === true
+      || (name === "ipython" && (details?.status === "error" || details?.status === "aborted"));
     const tool: DashboardToolRun = {
       id: opaqueId("tool", `${rootPublicId}\0${rawToolCallId}`),
       agentId: rootAgentId,
@@ -902,7 +918,7 @@ export function normalizeRlmChildUpdate(
     registeredAt: existing?.registeredAt ?? observedAt,
     lastSeenAt: observedAt,
     identitySource: sessionRole ? "session_name" : derivedLabel ? "assignment" : existing?.identitySource ?? "runtime",
-    lifecycle: child.status === "done" || child.status === "cancelled" ? "archived" : "live",
+    lifecycle: existing?.lifecycle ?? "unknown",
     childStatus: child.status,
     model: model ?? existing?.model,
   };

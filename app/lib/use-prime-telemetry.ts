@@ -371,6 +371,8 @@ export function usePrimeTelemetry(
     };
 
     const resolved = url ? resolvePrimeTelemetryUrl(url, baseUrl) : null;
+    const followCampaign = resolved?.ok &&
+      new URL(resolved.url).searchParams.get("follow") === "1";
 
     const connect = (resyncing: boolean) => {
       if (disposed || !resolved?.ok) return;
@@ -463,6 +465,12 @@ export function usePrimeTelemetry(
         }
 
         if (next.sync === "closed") {
+          // Sequential campaigns can replace the root at the same endpoint.
+          // Opt in explicitly; ordinary single-run views remain historical.
+          if (followCampaign) {
+            scheduleReconnect(false);
+            return;
+          }
           closeSource();
           setStatus("offline");
           return;
@@ -503,7 +511,10 @@ export function usePrimeTelemetry(
       retryPending = true;
       closeSource();
 
-      if (reconnects >= maxReconnects) {
+      // An opted-in campaign may spend longer than the usual retry budget
+      // archiving a batch and starting its next daemon. Keep the capped
+      // backoff while waiting; malformed streams still exhaust their budget.
+      if (reconnects >= maxReconnects && (!followCampaign || resyncing)) {
         setStatus("offline");
         return;
       }

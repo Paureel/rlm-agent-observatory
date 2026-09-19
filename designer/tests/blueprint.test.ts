@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { copyBlueprint, reconcileGeneratedCapacity, SAMPLE_BLUEPRINT, validateBlueprint } from "../src/lib/blueprint";
+import { coerceConstraints, copyBlueprint, createChildNode, reconcileGeneratedCapacity, SAMPLE_BLUEPRINT, validateBlueprint } from "../src/lib/blueprint";
 import { layoutTree } from "../src/lib/tree-layout";
 import type { AgentBlueprintNode } from "../src/types";
 
@@ -11,6 +11,24 @@ test("the bundled example is a valid portable launch contract", () => {
   assert.equal(validation.minimumAgents, 5);
   assert.equal(validation.maximumAgents, 7);
   assert.equal(validation.maximumDepth, 1);
+});
+
+test("unlimited token caps survive constraint editing and JSON round trips", () => {
+  const blueprint = copyBlueprint(SAMPLE_BLUEPRINT);
+  blueprint.constraints = coerceConstraints({ ...blueprint.constraints, tokenBudget: null });
+  for (const node of blueprint.nodes) node.constraints.maxTokens = null;
+  const imported = JSON.parse(JSON.stringify(blueprint));
+  assert.equal(imported.constraints.tokenBudget, null);
+  assert.ok(imported.nodes.every((node: AgentBlueprintNode) => node.constraints.maxTokens === null));
+  assert.deepEqual(validateBlueprint(imported).warnings, []);
+  assert.deepEqual(validateBlueprint(imported).errors, []);
+  assert.equal(createChildNode(imported.nodes[0], []).constraints.maxTokens, null);
+});
+
+test("unlimited roles under a finite global budget still require runtime arbitration", () => {
+  const blueprint = copyBlueprint(SAMPLE_BLUEPRINT);
+  blueprint.nodes[0].constraints.maxTokens = null;
+  assert.match(validateBlueprint(blueprint).warnings.join("\n"), /finite global token budget/);
 });
 
 test("validation rejects allocations that escape the global envelope", () => {

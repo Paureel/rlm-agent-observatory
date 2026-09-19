@@ -515,3 +515,6 @@
   .telemetryRibbon > span:nth-child(3) { flex: 1 1 auto; overflow: hidden; }
   .telemetryRibbon > span:nth-child(5) { display: none; }
 }
+
+.workflowStatus { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 18px; border: 1px solid #34434b; background: #14232a; color: #d5e7e8; font-size: 12px; }
+.workflowStatus small { flex-basis: 100%; color: #a8bec3; }

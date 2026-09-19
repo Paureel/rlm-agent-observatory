@@ -221,3 +221,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md), run the full verification suite, and ke
 Recursopus is released under the [MIT License](LICENSE). Prime Agent is a separate upstream project distributed under its own MIT license; its required notice is preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 This project is independent and is not affiliated with, sponsored by, or endorsed by Prime Intellect, Inc. "Prime Agent" and "Prime Intellect" are used only to identify compatibility and observed telemetry sources.
+
+## Dynamic native workflows
+
+Recursopus supports evidence-triggered role admission, recoverable capability gates, conditional task skipping, field-level conflicts and native workflow status. See [the workflow guide](docs/dynamic-workflows.md) for durable execution, delivery during drain, typed evidence contracts and local regression tests. Project datasets, experiments and reports stay outside the versioned product source.

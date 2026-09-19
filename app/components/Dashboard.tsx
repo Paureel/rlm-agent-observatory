@@ -33,6 +33,7 @@ import WorkspaceStateVault from "./WorkspaceStateVault";
 import { useUnifiedProject } from "./UnifiedProjectContext";
 import RecursopusBrand from "./RecursopusBrand";
 import { deriveAgentPoolHealth } from "../lib/agent-pool-health";
+import { summarizeTimelineSpans } from "../lib/timeline-spans";
 
 const statusLabel = {
   working: "Working",
@@ -261,7 +262,8 @@ function statusToTimeline(status: AgentRunStatus): ExecutionAgentStatus {
 }
 
 function timelineTypeFromSpan(span: TelemetryTimelineSpan): ExecutionActivityType {
-  if (span.kind === "tool") {
+  if (span.kind === "tool" || span.kind === "task") {
+    if (span.state === "queued") return "waiting";
     if (span.state === "failed") return "blocked";
     if (span.state === "succeeded") return "completed";
     if (span.semanticKind === "test") return "testing";
@@ -277,6 +279,20 @@ function timelineTypeFromSpan(span: TelemetryTimelineSpan): ExecutionActivityTyp
   if (mode === "coding" || mode === "writing" || mode === "bash") return "coding";
   if (mode === "thinking") return "reviewing";
   return "reading";
+}
+
+function timelineEventFromSpan(span: TelemetryTimelineSpan): ExecutionTimelineEvent {
+  const count = span.observationCount ?? 1;
+  return {
+    id: span.key, agentId: span.agentId, type: timelineTypeFromSpan(span),
+    label: span.label ?? titleFromMode(String(span.state)),
+    startTime: span.start.epochMs as number, endTime: span.end.epochMs,
+    description: span.kind === "task" ? `Native task attempt · ${span.state}`
+      : span.kind === "tool" ? `${span.semanticKind ?? "unknown"} · ${span.state}`
+      : `${span.state}${count > 1 ? ` · ${count} consecutive observations` : ""}`,
+    attributes: { source_key: span.sourceKey, source_id: span.sourceId,
+      evidence_records: span.evidenceKeys.length, observations: count },
+  };
 }
 
 function activityKindFromTelemetry(event: TelemetryActivityEvent): ActivityKind {
@@ -646,24 +662,18 @@ export function Dashboard() {
       shortLabel: node.depth === 0 ? "P" : `L${node.depth}`,
     };
   }), [daemonNodes, daemonTopologyAgentById]);
-  const daemonTimelineEvents = useMemo<ExecutionTimelineEvent[]>(() => (
+  const daemonTimelineSpans = useMemo(() => (
     telemetryProjection?.timelineSpans
       .filter((span) => span.start.epochMs !== null && (span.end.epochMs !== null || span.end.knowledge === "open"))
-      .map((span) => ({
-        id: span.key,
-        agentId: span.agentId,
-        type: timelineTypeFromSpan(span),
-        label: span.label ?? titleFromMode(String(span.state)),
-        startTime: span.start.epochMs as number,
-        endTime: span.end.epochMs,
-        description: span.kind === "tool" ? `${span.semanticKind ?? "unknown"} · ${span.state}` : String(span.state),
-        attributes: {
-          source_key: span.sourceKey,
-          source_id: span.sourceId,
-          evidence_records: span.evidenceKeys.length,
-        },
-      })) ?? []
+      ?? []
   ), [telemetryProjection]);
+  const daemonTimelineEvents = useMemo(() => daemonTimelineSpans.map(timelineEventFromSpan), [daemonTimelineSpans]);
+  const hasNativeTimeline = effectiveTelemetryState.snapshot?.workflow?.timeline !== undefined;
+  const daemonTimelineSummary = useMemo(() => summarizeTimelineSpans(
+    hasNativeTimeline ? daemonTimelineSpans.filter((s) => s.kind !== 'status') : daemonTimelineSpans,
+  ).map(timelineEventFromSpan), [daemonTimelineSpans, hasNativeTimeline]);
+  const workflowSource = effectiveTelemetryState.snapshot?.workflowSource;
+  const workflow = effectiveTelemetryState.snapshot?.workflow;
   const daemonNow = useMemo(() => {
     const observed = telemetryProjection?.metadata.observedAt.epochMs;
     if (observed !== null && observed !== undefined) return observed;
@@ -1070,6 +1080,22 @@ export function Dashboard() {
       </nav>
 
       <main className={styles.main}>
+        {workflowSource && workflowSource.status !== "ready" && (
+          <section aria-label="Workflow connection status" className={styles.workflowStatus} role="status">
+            <strong>{workflowSource.status === "waiting_for_state" ? "Workflow: waiting to start" : "Workflow status unavailable"}</strong>
+            <span>{workflowSource.message}</span>
+            {workflowSource.lastGoodAt && <small>Last confirmed at {workflowSource.lastGoodAt}</small>}
+          </section>
+        )}
+        {effectiveTelemetryState.snapshot?.workflow && (
+          <section aria-label="Native workflow status" className={styles.workflowStatus}>
+            <strong>{workflowSource?.status === "unavailable" ? "Last confirmed workflow" : "Workflow"}: {effectiveTelemetryState.snapshot.workflow.status.replaceAll("_", " ")}</strong>
+            <span>{effectiveTelemetryState.snapshot.workflow.completedTasks}/{effectiveTelemetryState.snapshot.workflow.totalTasks} tasks completed · {effectiveTelemetryState.snapshot.workflow.skippedTasks} skipped</span>
+            <span>{effectiveTelemetryState.snapshot.workflow.roles.filter((r) => r.admitted).length} admitted roles · deepest L{Math.max(0, ...effectiveTelemetryState.snapshot.workflow.roles.filter((r) => r.admitted).map((r) => r.depth))}</span>
+            {effectiveTelemetryState.snapshot.workflow.capabilities.filter((c) => !c.available).map((c) => <span key={c.id}>Capability {c.id}: {c.retryable ? "retrying" : "unavailable"} — {c.reason}</span>)}
+            <small>Task delivery is separate from result quality. Skipped work is not completed research.</small>
+          </section>
+        )}
         {!hasDaemonProjection ? (
           <section className={styles.emptyRunState} aria-label="No live run connected">
             <div className={styles.emptyRunOrb}><i /><span>NO SOURCE</span></div>
@@ -1168,8 +1194,10 @@ export function Dashboard() {
         <section className={styles.lowerGrid}>
           <ExecutionTimeline
             agents={hasDaemonProjection ? daemonTimelineAgents : timelineAgents}
-            events={hasDaemonProjection ? daemonTimelineEvents : timelineEvents}
-            now={hasDaemonProjection && !isSavedReplay && live && telemetry.status === "live" ? undefined : hasDaemonProjection ? daemonNow : timelineNow}
+            events={hasDaemonProjection ? daemonTimelineSummary : timelineEvents}
+            detailedEvents={hasDaemonProjection ? daemonTimelineEvents : undefined}
+            summaryDescription={hasNativeTimeline ? "SOURCE: NATIVE WORKFLOW / TASK ATTEMPTS + TOOLS" : undefined}
+            now={workflow?.status === "complete" ? workflow.observedAt : hasDaemonProjection && !isSavedReplay && live && telemetry.status === "live" ? undefined : hasDaemonProjection ? daemonNow : timelineNow}
             live={!isSavedReplay && live && (!hasDaemonProjection || telemetry.status === "live")}
             cursorTime={investigationTime}
             onCursorTimeChange={(time) => {

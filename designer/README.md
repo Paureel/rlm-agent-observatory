@@ -6,6 +6,8 @@ The app asks the locally installed Codex CLI to turn a problem statement into a 
 
 Explicit cardinality is preserved visually: “one per,” “every,” numbered quantities, and named lists produce one fixed `1×` node for each requested item. Fixed multiplicity is reserved for explicitly interchangeable pools. If those requested nodes exceed the current maximum-agent envelope, the designer raises that capacity and reports the adjustment instead of silently pooling or dropping roles.
 
+Token caps are optional. Clear **TOTAL TOKEN BUDGET** or a role's **MAX TOKENS** field to select **Unlimited**. The planner and JSON export preserve this as `null`, independently for the global and per-role caps. Consumers must treat `null` as an absent design cap, not zero; runtime support must be checked before launch. Existing numeric budgets retain their meaning.
+
 The planner core contains no mission-specific catalogs or decomposition code. Codex supplies the semantic items and family templates as data; the expander only understands generic structural operations: singleton, explicit items, numeric range, one per parent, item/range per parent, and linear chain. The same path therefore handles a helper per chromosome, validator per file, reviewer per country, hundreds of sibling partitions, or a thousand-stage chain.
 
 This split also keeps output small. Codex describes one repeated family plus its item list or range instead of writing a full agent object for every repeated node. Local expansion is immediate and enforces the requested cardinality consistently.

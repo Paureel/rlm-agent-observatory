@@ -31,6 +31,7 @@ import {
   planDispatchWave,
   planTimedOutRedispatches,
   recordRedispatch,
+  resultMarkerMatchesAttempt,
   submitAssignmentResult,
   verifyAssignmentResult,
   type ExecutionAssignment,
@@ -646,6 +647,9 @@ async function reconcileExecutionResults(
       }
       const marker = parseResultMarker(output);
       if (!marker || !observedSessionId) continue;
+      // A new receipt can arrive before the daemon replaces an older answer preview.
+      // Wait for this attempt's marker; never admit a stale or relayed result as its own.
+      if (!resultMarkerMatchesAttempt(assignment, marker, observedSessionId)) continue;
       const receipt = await readResultReceipt(attempt.receiptPath);
       if (!receipt) continue;
       submitAssignmentResult(state.execution, assignment.id, marker, receipt, observedSessionId, observedAt);

@@ -134,7 +134,7 @@ export type DashboardTask =
       id: string;
       agentId: string;
       kind: "controller_assignment";
-      state: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete";
+      state: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete" | "blocked" | "skipped" | "failed";
       label: string;
       childAgentId?: string;
       assignmentId: string;
@@ -202,7 +202,30 @@ export interface DashboardRunControl {
   manifest: Json;
 }
 
+export interface DashboardWorkflowSource {
+  status: "waiting_for_state" | "ready" | "unavailable";
+  checkedAt: string;
+  lastGoodAt?: string;
+  message?: string;
+}
+
+export interface DashboardWorkflow {
+  id: string;
+  observedAt: string;
+  status: "running" | "waiting" | "complete" | "needs_attention";
+  completedTasks: number;
+  skippedTasks: number;
+  totalTasks: number;
+  roles: Array<{ id: string; parent: string | null; depth: number; admitted: boolean }>;
+  capabilities: Array<{ id: string; available: boolean; retryable: boolean; reason: string }>;
+  /** Task-attempt intervals from native lifecycle events, excluding bootstrap turns. */
+  timeline?: Array<{ id: string; taskId: string; agentId: string; startedAt: string; endedAt?: string;
+    state: "queued" | "running" | "succeeded" | "failed"; outcome?: string }>;
+}
+
 export interface DashboardSnapshot {
+  workflowSource?: DashboardWorkflowSource;
+  workflow?: DashboardWorkflow;
   rootAgentId: string;
   /** Authoritative live-pool membership at the latest daemon snapshot. */
   currentAgentIds?: string[];
@@ -462,7 +485,7 @@ function isTask(value: unknown): value is DashboardTask {
   switch (value.kind) {
     case "controller_assignment":
       return (
-        isOneOf(value.state, ["created", "assigned", "working", "result_submitted", "result_verified", "complete"]) &&
+        isOneOf(value.state, ["created", "assigned", "working", "result_submitted", "result_verified", "complete", "blocked", "skipped", "failed"]) &&
         isOptional(value.childAgentId, isString) &&
         isString(value.assignmentId) &&
         isOptional(value.attemptId, isString) &&
@@ -608,6 +631,10 @@ export function sameDashboardStatusState(
   );
 }
 
+function isNativeWorkflowStatus(status: DashboardStatus): boolean {
+  return status.evidence.source === "derived" && status.evidence.signals.some((s) => s.startsWith("native-workflow:"));
+}
+
 export function dashboardMessageKey(
   message: Pick<DashboardMessage, "agentId" | "id">,
 ): string {
@@ -638,6 +665,26 @@ export function dashboardUsageKey(
   return `${usage.agentId}\u0000${usage.scope}\u0000${usage.accounting}`;
 }
 
+function isWorkflow(value: unknown): value is DashboardWorkflow {
+  return isRecord(value) && isString(value.id) && isTimestamp(value.observedAt)
+    && isOneOf(value.status, ["running", "waiting", "complete", "needs_attention"])
+    && [value.completedTasks, value.skippedTasks, value.totalTasks].every(isNonNegativeNumber)
+    && Array.isArray(value.roles) && value.roles.every((r) => isRecord(r) && isString(r.id)
+      && (r.parent === null || isString(r.parent)) && isNonNegativeNumber(r.depth) && typeof r.admitted === "boolean")
+    && Array.isArray(value.capabilities) && value.capabilities.every((c) => isRecord(c) && isString(c.id)
+      && typeof c.available === "boolean" && typeof c.retryable === "boolean" && isString(c.reason))
+    && (value.timeline === undefined || (Array.isArray(value.timeline) && value.timeline.every((t) => isRecord(t)
+      && isString(t.id) && isString(t.taskId) && isString(t.agentId) && isTimestamp(t.startedAt)
+      && (t.endedAt === undefined || isTimestamp(t.endedAt)) && (t.outcome === undefined || isString(t.outcome))
+      && isOneOf(t.state, ["queued", "running", "succeeded", "failed"]))));
+}
+
+function isWorkflowSource(value: unknown): value is DashboardWorkflowSource {
+  return isRecord(value) && isOneOf(value.status, ["waiting_for_state", "ready", "unavailable"])
+    && isTimestamp(value.checkedAt) && (value.lastGoodAt === undefined || isTimestamp(value.lastGoodAt))
+    && (value.message === undefined || isString(value.message));
+}
+
 function isSnapshot(value: unknown): value is DashboardSnapshot {
   if (
     !isRecord(value) ||
@@ -649,6 +696,8 @@ function isSnapshot(value: unknown): value is DashboardSnapshot {
     (value.historySource !== undefined &&
       !isOneOf(value.historySource, ["live_observer", "live_and_persisted"])) ||
     (value.runControl !== undefined && !isRunControl(value.runControl)) ||
+    (value.workflow !== undefined && !isWorkflow(value.workflow)) ||
+    (value.workflowSource !== undefined && !isWorkflowSource(value.workflowSource)) ||
     !Array.isArray(value.statuses) ||
     !value.statuses.every(isStatus) ||
     (value.statusHistory !== undefined &&
@@ -965,8 +1014,8 @@ function upsertTool(
 export const PRIME_TELEMETRY_RETENTION = {
   messages: 12_000,
   messageHeapBytes: 32 * 1024 * 1024,
-  statusObservations: 50_000,
-  statusHeapBytes: 16 * 1024 * 1024,
+  statusObservations: 5_000,
+  statusHeapBytes: 2 * 1024 * 1024,
   tools: 8_000,
   toolHeapBytes: 8 * 1024 * 1024,
 } as const;
@@ -1056,7 +1105,7 @@ function toolHeapBytes(tool: DashboardToolRun): number {
  */
 export function compactDashboardSnapshot(snapshot: DashboardSnapshot): DashboardSnapshot {
   const statusHistory = retainLatestPerAgent(
-    snapshot.statusHistory ?? snapshot.statuses,
+    compactStatusObservations(snapshot.statusHistory ?? snapshot.statuses),
     PRIME_TELEMETRY_RETENTION.statusObservations,
     PRIME_TELEMETRY_RETENTION.statusHeapBytes,
     statusHeapBytes,
@@ -1079,6 +1128,26 @@ export function compactDashboardSnapshot(snapshot: DashboardSnapshot): Dashboard
     && tools.length === snapshot.tools.length
   ) return snapshot;
   return { ...snapshot, statusHistory, messages, tools };
+}
+
+/** Keep span endpoints and every actual transition; journals retain raw ticks. */
+export function compactStatusObservations(history: readonly DashboardStatus[]): DashboardStatus[] {
+  const runs = new Map<string, number[]>();
+  const keep = new Set<number>();
+  for (let i = 0; i < history.length; i += 1) {
+    const current = history[i];
+    const run = runs.get(current.agentId);
+    const previous = run && history[run[run.length - 1]];
+    if (previous && sameDashboardStatusState(previous, current) &&
+      previous.evidence.source === current.evidence.source &&
+      previous.evidence.confidence === current.evidence.confidence &&
+      JSON.stringify(previous.evidence.signals) === JSON.stringify(current.evidence.signals)) {
+      if (run!.length === 2) keep.delete(run![1]);
+      runs.set(current.agentId, [run![0], i]);
+    } else runs.set(current.agentId, [i]);
+    keep.add(i);
+  }
+  return history.filter((_s, i) => keep.has(i));
 }
 
 function upsertStatusHistory(
@@ -1108,7 +1177,7 @@ export function mergeDashboardSnapshotHistory(
   );
   const stabilizedStatuses = incoming.statuses.map((status) => {
     const existing = previousStatusByAgent.get(status.agentId);
-    return sameDashboardStatusState(existing, status) ? existing! : status;
+    return !isNativeWorkflowStatus(status) && sameDashboardStatusState(existing, status) ? existing! : status;
   });
   const incomingCurrentByAgent = new Map(
     incoming.statuses.map((status) => [status.agentId, status]),
@@ -1195,6 +1264,8 @@ export function mergeDashboardSnapshotHistory(
         ? "live_and_persisted"
         : "live_observer",
     runControl: incoming.runControl ?? previous.runControl,
+    workflow: incoming.workflow ?? previous.workflow,
+    workflowSource: incoming.workflowSource ?? previous.workflowSource,
     statuses: stabilizedStatuses,
     statusHistory,
     messages,
@@ -1227,7 +1298,7 @@ function payloadSnapshot(
       };
     case "status.upsert":
       if (
-        sameDashboardStatusState(
+        !isNativeWorkflowStatus(payload.status) && sameDashboardStatusState(
           snapshot.statuses.find((status) => status.agentId === payload.status.agentId),
           payload.status,
         )

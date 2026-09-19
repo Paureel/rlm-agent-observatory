@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { applyPrimeWorkflow } from "./apply-prime-workflow.mjs";
 import { configurePrimeOAuthCompatibility } from "./configure-prime-oauth.mjs";
 import { applyPrimeRecoveryCompatibility } from "./apply-prime-recovery-compat.mjs";
-import { missingPrimeWorkspaceBuildArtifacts } from "./prime-workspace-build.mjs";
+import { missingPrimeWorkspaceBuildArtifacts, primeWorkflowBuildIsCurrent, recordPrimeWorkflowBuild } from "./prime-workspace-build.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const lockPath = resolve(repositoryRoot, "prime-agent.lock.json");
@@ -106,14 +107,16 @@ if (!existsSync(runtimeEntry) || args.has("--force")) {
   });
 }
 
+const workflowChanged = applyPrimeWorkflow(installRoot);
 const compatibilityChanged = applyPrimeRecoveryCompatibility(installRoot);
 if (compatibilityChanged) {
   process.stdout.write("Applied Recursopus Windows worker-recovery compatibility to the pinned Prime checkout.\n");
 }
 
+const workflowBuildOutdated = !primeWorkflowBuildIsCurrent(installRoot);
 const missingBuildArtifacts = missingPrimeWorkspaceBuildArtifacts(installRoot);
-if (args.has("--force") || compatibilityChanged || missingBuildArtifacts.length > 0) {
-  const reason = compatibilityChanged
+if (args.has("--force") || workflowChanged || workflowBuildOutdated || compatibilityChanged || missingBuildArtifacts.length > 0) {
+  const reason = (workflowChanged || workflowBuildOutdated) ? "workflow runtime changed" : compatibilityChanged
     ? "compatibility source changed"
     : missingBuildArtifacts.length > 0
       ? `missing ${missingBuildArtifacts.join(", ")}`
@@ -135,6 +138,7 @@ if (args.has("--force") || compatibilityChanged || missingBuildArtifacts.length 
     cwd: resolve(installRoot, "packages", "agent"),
     env: { ...process.env, HUSKY: "0" },
   });
+  recordPrimeWorkflowBuild(installRoot);
 }
 
 const remainingBuildArtifacts = missingPrimeWorkspaceBuildArtifacts(installRoot);

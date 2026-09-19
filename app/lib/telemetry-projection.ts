@@ -105,7 +105,7 @@ export interface TelemetryAgentNode {
   evidenceKeys: string[];
 }
 
-export type TelemetryTimelineSpanKind = "status" | "tool";
+export type TelemetryTimelineSpanKind = "status" | "tool" | "task";
 export type TelemetryTimelineState = WorkMode | DashboardToolRun["phase"];
 export type TelemetryTemporalState =
   | "exact"
@@ -129,6 +129,9 @@ export interface TelemetryTimelineSpan {
   durationMs: number | null;
   temporalState: TelemetryTemporalState;
   evidenceKeys: string[];
+  /** Distinguish actual tool transitions when summarizing repeated status observations. */
+  statusDetail?: string;
+  observationCount?: number;
 }
 
 interface TelemetryActivityEventBase {
@@ -668,6 +671,7 @@ export function projectDashboardSnapshot(
     .sort((left, right) => left.depth - right.depth || left.id.localeCompare(right.id));
 
   const timelineSpans: TelemetryTimelineSpan[] = [];
+  const currentStatusByAgent = new Map(snapshot.statuses.map((s) => [s.agentId, s]));
   const statusObservationsByAgent = new Map<string, typeof statusObservations>();
   for (const status of statusObservations) {
     const observations = statusObservationsByAgent.get(status.agentId) ?? [];
@@ -675,12 +679,20 @@ export function projectDashboardSnapshot(
     statusObservationsByAgent.set(status.agentId, observations);
   }
   for (const observations of statusObservationsByAgent.values()) {
-    for (let index = 0; index < observations.length; index += 1) {
-      const status = observations[index];
-      const nextStatus = observations[index + 1];
+    const current = currentStatusByAgent.get(observations[0].agentId);
+    const nativeTerminal = current && ['completed', 'closed', 'failed'].includes(current.mode)
+      && current.evidence.signals.some((signal) => signal.startsWith('native-workflow:'));
+    // Old journals may contain idle daemon observations after native completion.
+    // Preserve them in causal/activity evidence, but they are not more workflow work.
+    const visible = nativeTerminal ? observations.filter((s) => Date.parse(s.since) < Date.parse(current.since)
+      || dashboardStatusHistoryKey(s) === dashboardStatusHistoryKey(current)) : observations;
+    for (let index = 0; index < visible.length; index += 1) {
+      const status = visible[index];
+      const nextStatus = visible[index + 1];
       const source = entityReference("status", statusObservationId(status), status.agentId);
       const start = exactProjectionTime(status.since);
-      const end = nextStatus ? exactProjectionTime(nextStatus.since) : openProjectionTime();
+      const end = nextStatus ? exactProjectionTime(nextStatus.since)
+        : ['completed', 'closed', 'failed'].includes(status.mode) ? start : openProjectionTime();
       timelineSpans.push({
         key: spanKey(source.key),
         kind: "status",
@@ -691,6 +703,7 @@ export function projectDashboardSnapshot(
         label: null,
         state: status.mode,
         semanticKind: null,
+        statusDetail: JSON.stringify([status.toolCallId ?? null, status.toolName ?? null]),
         start,
         end,
         ...timelineTimes(start, end),
@@ -721,6 +734,15 @@ export function projectDashboardSnapshot(
       ...timelineTimes(start, end),
       evidenceKeys: evidenceBySubject.get(source.key) ?? [],
     });
+  }
+  for (const span of snapshot.workflow?.timeline ?? []) {
+    const start = exactProjectionTime(span.startedAt);
+    const end = span.endedAt ? exactProjectionTime(span.endedAt) : openProjectionTime();
+    const assignment = snapshot.tasks.find((t) => t.kind === 'controller_assignment' && t.assignmentId === span.taskId);
+    const source = entityReference('task', assignment?.id ?? span.taskId, assignment?.agentId ?? span.agentId);
+    timelineSpans.push({key:span.id,kind:'task',agentId:span.agentId,agentKey:telemetryAgentKey(span.agentId),
+      sourceKey:source.key,sourceId:span.taskId,label:`${span.taskId}${span.outcome === 'capability_retry' ? ' · retry required' : ''}`,
+      state:span.state,semanticKind:null,start,end,...timelineTimes(start,end),evidenceKeys:evidenceBySubject.get(source.key) ?? []});
   }
   timelineSpans.sort(sortSpan);
 

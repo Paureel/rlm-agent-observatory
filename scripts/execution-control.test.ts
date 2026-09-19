@@ -15,6 +15,7 @@ import {
   planTimedOutRedispatches,
   recordRedispatch,
   resultMarkerLine,
+  resultMarkerMatchesAttempt,
   submitAssignmentResult,
   verifyAssignmentResult,
   type ExecutionAssignment,
@@ -87,6 +88,33 @@ test("verified lifecycle is distinct and children gate dependent parents", () =>
     control.events.filter((entry) => entry.assignmentId === leaf.id).map((entry) => entry.to),
     ["created", "assigned", "working", "result_submitted", "result_verified", "complete"],
   );
+});
+
+test("stale child previews do not consume a parent's newly written receipt", () => {
+  const { control } = setup();
+  const leaf = control.assignments.find((item) => item.roleId === "leaf-a")!;
+  const leafAttempt = beginAssignmentAttempt(control, leaf.id, "C:/runtime/results", at);
+  const childMarker = parseResultMarker(resultMarkerLine(leaf, leafAttempt))!;
+  finish(control, leaf);
+  const parent = control.assignments.find((item) => item.roleId === "branch-a")!;
+  const attempt = beginAssignmentAttempt(control, parent.id, "C:/runtime/results", at);
+  const parentReceipt = receipt(parent);
+  const validMarker = parseResultMarker(resultMarkerLine(parent, attempt))!;
+  const observations = [
+    childMarker,
+    { ...validMarker, attemptId: "attempt:older" },
+    { ...validMarker, nonce: `${attempt.nonce}\\nArtifact` },
+    validMarker,
+  ];
+  for (const marker of observations.slice(0, -1)) {
+    assert.equal(resultMarkerMatchesAttempt(parent, marker, attempt.agentSessionId), false);
+    assert.equal(parent.state, "working");
+  }
+  assert.equal(resultMarkerMatchesAttempt(parent, validMarker, "session:other-agent"), false);
+  assert.equal(resultMarkerMatchesAttempt(parent, validMarker, attempt.agentSessionId), true);
+  submitAssignmentResult(control, parent.id, validMarker, parentReceipt, attempt.agentSessionId, at);
+  verifyAssignmentResult(control, parent.id, [], at);
+  assert.equal(parent.state, "complete");
 });
 
 test("result provenance cannot be impersonated by another session", () => {

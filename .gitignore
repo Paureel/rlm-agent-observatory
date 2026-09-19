@@ -62,3 +62,19 @@ yarn-error.log*
 *.rlm-blueprint.json
 *.recursopus.json
 .tmp/
+
+# Python benchmark caches
+__pycache__/
+*.pyc
+
+# Local projects, experiments and their data/reports are not product source.
+/projects/
+/experiments/
+/notebooks/
+/datasets/
+/examples/olaparib-*/
+.prime-workflow/
+.prime/
+.ipynb_checkpoints/
+.venv/
+venv/

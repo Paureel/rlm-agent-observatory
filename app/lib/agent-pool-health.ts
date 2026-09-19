@@ -42,7 +42,7 @@ export interface AgentRegistryEntry {
   lifecycle: DashboardAgent["lifecycle"];
   childStatus: DashboardAgent["childStatus"] | "unknown";
   mode: WorkMode | "unknown";
-  workLifecycle: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete" | "runtime_only";
+  workLifecycle: "created" | "assigned" | "working" | "result_submitted" | "result_verified" | "complete" | "blocked" | "skipped" | "failed" | "runtime_only";
   leaseState: "attached" | "missing" | "not_required";
   leaseId: string | null;
   registeredAt: string | null;
@@ -98,7 +98,7 @@ const WAITING_MODES = new Set<WorkMode>([
   "waiting_for_input",
   "waiting_on_model",
 ]);
-const TERMINAL_TASK_STATES = new Set(["done", "error", "cancelled", "complete"]);
+const TERMINAL_TASK_STATES = new Set(["done", "error", "cancelled", "complete", "skipped", "failed"]);
 const ACTIVE_TASK_STATES = new Set(["queued", "preparing", "committing", "running", "assigned", "working", "result_submitted", "result_verified"]);
 const GENERIC_AGENT_NAME = /^(?:subagent\s+\d+|child agent)$/i;
 

@@ -290,7 +290,7 @@ export function TreeCanvas({ blueprint, selectedId, selectedNode, topologyRevisi
           ctx.font = `8px ${monoFont}`;
           ctx.fillText(dynamic ? `ELASTIC ${node.allocation.minInstances}↔${node.allocation.maxInstances}` : `FIXED ×${node.allocation.maxInstances}`, placed.x + 12, placed.y + 68);
           ctx.fillStyle = "#58677c";
-          ctx.fillText(`${node.model.name} · ${compact(node.constraints.maxTokens)} tok`, placed.x + 12, placed.y + 90, 162);
+          ctx.fillText(`${node.model.name} · ${node.constraints.maxTokens === null ? "unlimited tokens" : `${compact(node.constraints.maxTokens)} tok`}`, placed.x + 12, placed.y + 90, 162);
         }
 
         const left = (placed.x - camera.centerX) * camera.zoom + size.width / 2;

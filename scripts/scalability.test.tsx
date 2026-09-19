@@ -3,6 +3,7 @@ import test from "node:test";
 import { performance } from "node:perf_hooks";
 import {
   mergeDashboardSnapshotHistory,
+  PRIME_TELEMETRY_RETENTION,
   type DashboardSnapshot,
 } from "../app/lib/prime-telemetry";
 import {
@@ -83,10 +84,15 @@ test("projects and merges a 10,000-agent, 600-layer run without quadratic collap
 
   assert.equal(merged.agents.length, AGENT_COUNT);
   assert.equal(merged.messages.length, AGENT_COUNT);
-  assert.equal(merged.statusHistory?.length, AGENT_COUNT * 2);
+  // A wide live swarm keeps at least its newest observation per agent, even
+  // when that population exceeds the ordinary recent-history budget.
+  const retained = Math.max(AGENT_COUNT, Math.min(AGENT_COUNT * 2, PRIME_TELEMETRY_RETENTION.statusObservations));
+  assert.equal(merged.statusHistory?.length, retained);
+  assert.deepEqual(new Set(merged.statusHistory?.map(s=>s.agentId)), new Set(second.statuses.map(s=>s.agentId)));
+  assert.deepEqual(merged.statuses,second.statuses);
   assert.equal(projection.agentNodes.length, AGENT_COUNT);
   assert.equal(Math.max(...projection.agentNodes.map((agent) => agent.depth)), MAX_DEPTH);
-  assert.equal(projection.timelineSpans.length, AGENT_COUNT * 2);
+  assert.equal(projection.timelineSpans.length, retained);
   assert.equal(poolHealth.registry.length, AGENT_COUNT);
   assert.equal(poolHealth.counts.missingLeases, AGENT_COUNT);
   assert.ok(elapsed < 10_000, `stress projection took ${elapsed.toFixed(0)}ms`);

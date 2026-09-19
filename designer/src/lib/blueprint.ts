@@ -104,7 +104,7 @@ export function createChildNode(parent: AgentBlueprintNode, existingIds: readonl
     instructions: "Work independently, record evidence, and return the required output to the parent.",
     allocation: { mode: "fixed", minInstances: 1, maxInstances: 1, spawnWhen: "When the parent delegates this objective.", stopWhen: "The required output is complete and verified." },
     model: { name: "inherit", reasoningEffort: "inherit" },
-    constraints: { maxChildren: 0, maxTokens: 12_000, timeoutMinutes: 15, allowedTools: [], requiredOutputs: ["Verified findings"] },
+    constraints: { maxChildren: 0, maxTokens: parent.constraints.maxTokens === null ? null : 12_000, timeoutMinutes: 15, allowedTools: [], requiredOutputs: ["Verified findings"] },
     dependsOn: [],
   };
 }
@@ -184,8 +184,12 @@ export function validateBlueprint(blueprint: AgentBlueprint): BlueprintValidatio
   if (maximumAgents > blueprint.constraints.maxAgents) errors.push(`Possible allocation of ${maximumAgents} agents exceeds the global maximum of ${blueprint.constraints.maxAgents}.`);
   if (blueprint.constraints.maxConcurrency > blueprint.constraints.maxAgents) warnings.push("Concurrency is higher than the maximum agent count.");
 
-  const possibleTokens = blueprint.nodes.reduce((sum, node) => sum + node.constraints.maxTokens * node.allocation.maxInstances, 0);
-  if (possibleTokens > blueprint.constraints.tokenBudget) warnings.push(`Per-node token ceilings total ${possibleTokens.toLocaleString()}, above the global ${blueprint.constraints.tokenBudget.toLocaleString()} budget. Runtime allocation must arbitrate.`);
+  if (blueprint.constraints.tokenBudget !== null) {
+    const unbounded = blueprint.nodes.some((node) => node.constraints.maxTokens === null);
+    const possibleTokens = blueprint.nodes.reduce((sum, node) => sum + (node.constraints.maxTokens ?? 0) * node.allocation.maxInstances, 0);
+    if (unbounded) warnings.push("Some roles have no token ceiling. Runtime allocation must enforce the finite global token budget.");
+    else if (possibleTokens > blueprint.constraints.tokenBudget) warnings.push(`Per-node token ceilings total ${possibleTokens.toLocaleString()}, above the global ${blueprint.constraints.tokenBudget.toLocaleString()} budget. Runtime allocation must arbitrate.`);
+  }
 
   const childCountById = new Map<string, number>();
   for (const node of blueprint.nodes) {
@@ -208,7 +212,7 @@ export function coerceConstraints(input: Partial<BlueprintConstraints>): Bluepri
     maxDepth: integer(Number(input.maxDepth), 1, 2_000),
     maxAgents: integer(Number(input.maxAgents), 1, 250_000),
     maxConcurrency: integer(Number(input.maxConcurrency), 1, 1_024),
-    tokenBudget: integer(Number(input.tokenBudget), 1_000, 10_000_000),
+    tokenBudget: input.tokenBudget === null ? null : integer(Number(input.tokenBudget), 1_000, 10_000_000),
     timeBudgetMinutes: integer(Number(input.timeBudgetMinutes), 1, 1440),
     defaultModel: String(input.defaultModel || "inherit"),
     defaultReasoningEffort: input.defaultReasoningEffort ?? "inherit",
