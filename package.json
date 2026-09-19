@@ -51,7 +51,7 @@
     "test:workflow": "node scripts/apply-prime-workflow.mjs && node --import ./upstream/prime-agent/node_modules/tsx/dist/loader.mjs --test scripts/native-workflow.test.ts scripts/workflow-hardening.test.ts scripts/workflow-delivery.test.ts scripts/prime-runtime-hardening.test.ts scripts/apply-prime-workflow.test.mjs scripts/native-runner-hardening.test.mjs scripts/evidence-transport.test.mjs"
   },
   "dependencies": {
-    "react": "19.2.6",
+    "react": "19.3.0",
     "react-dom": "19.2.6"
   },
   "devDependencies": {
@@ -59,7 +59,7 @@
     "@next/eslint-plugin-next": "16.2.6",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
-    "@types/react": "19.2.14",
+    "@types/react": "19.3.0",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
